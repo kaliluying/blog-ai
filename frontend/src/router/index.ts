@@ -125,6 +125,13 @@ const router = createRouter({
       path: '/tag/:tag',
       name: 'TagPosts',
       component: () => import('@/views/TagPosts.vue')
+    },
+
+    // 404 兜底页面
+    {
+      path: '/:pathMatch(.*)*',
+      name: 'NotFound',
+      component: () => import('@/views/NotFound.vue')
     }
   ]
 })

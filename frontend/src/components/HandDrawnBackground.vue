@@ -1,115 +1,99 @@
 <!--
-  HandDrawnBackground.vue - 手绘风格背景组件
+  HandDrawnBackground.vue - 手绘风格背景点缀组件
 
-  本组件使用 Rough.js 库在页面上绘制手绘风格的装饰元素，
-  包括圆形、线条和波浪线，营造出手绘/素描的视觉效果。
+  使用 Rough.js 在画布边缘绘制轻柔的素描装饰，支持亮/暗模式自动适配。
 -->
 
 <template>
-  <!-- 背景容器，通过 ref 获取 DOM 引用 -->
-  <div class="hand-drawn-background" ref="bgRef"></div>
+  <div class="hand-drawn-background" ref="bgRef" aria-hidden="true"></div>
 </template>
 
 <script setup lang="ts">
-// 从 vue 导入 Composition API 工具
-import { ref, onMounted } from 'vue'
-
-// 导入 Rough.js 库，用于生成手绘风格图形
+import { ref, onMounted, watch } from 'vue'
 import rough from 'roughjs'
+import { useThemeStore } from '@/stores/theme'
 
-// ========== 响应式状态 ==========
-
-// DOM 元素引用（用于访问容器尺寸和添加 SVG）
 const bgRef = ref<HTMLElement | null>(null)
+const themeStore = useThemeStore()
 
-// ========== 生命周期 ==========
+// 固定比例坐标，避免重绘时随机跳动
+const PRESET_ELEMENTS = [
+  { type: 'circle', rx: 0.08, ry: 0.14, size: 22 },
+  { type: 'circle', rx: 0.91, ry: 0.22, size: 18 },
+  { type: 'circle', rx: 0.12, ry: 0.72, size: 26 },
+  { type: 'circle', rx: 0.88, ry: 0.81, size: 20 },
+  { type: 'line', rx: 0.06, ry: 0.36, size: 32 },
+  { type: 'line', rx: 0.92, ry: 0.46, size: 28 },
+  { type: 'line', rx: 0.14, ry: 0.88, size: 30 },
+  { type: 'squiggle', rx: 0.86, ry: 0.12, size: 34 },
+  { type: 'squiggle', rx: 0.07, ry: 0.56, size: 30 },
+  { type: 'squiggle', rx: 0.89, ry: 0.65, size: 32 }
+] as const
 
-/**
- * 组件挂载时绘制手绘装饰
- * onMounted 在 DOM 渲染完成后执行
- */
-onMounted(() => {
-  // 确保容器已渲染
+const drawBackground = () => {
   if (!bgRef.value) return
 
-  // 获取容器元素
   const container = bgRef.value
+  container.innerHTML = ''
 
-  // 获取容器尺寸
-  const width = container.offsetWidth
-  const height = container.offsetHeight
+  const width = container.offsetWidth || 1200
+  const height = container.offsetHeight || 800
+  const strokeColor = themeStore.isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(44, 58, 71, 0.14)'
 
-  // 创建 SVG 命名空间
   const svgNS = 'http://www.w3.org/2000/svg'
-
-  // 创建 SVG 元素
   const svg = document.createElementNS(svgNS, 'svg')
   svg.setAttribute('width', '100%')
   svg.setAttribute('height', '100%')
-
-  // 设置 SVG 样式：绝对定位，不阻挡鼠标事件
   svg.style.position = 'absolute'
   svg.style.top = '0'
   svg.style.left = '0'
   svg.style.pointerEvents = 'none'
 
-  // 创建 Rough.js 生成器
   const generator = rough.svg(svg)
 
-  // 装饰元素配置：类型和数量
-  const decorations = [
-    { type: 'circle', count: 5 },    // 圆形：5 个
-    { type: 'line', count: 8 },      // 线条：8 条
-    { type: 'squiggle', count: 6 }   // 波浪线：6 条
-  ]
+  PRESET_ELEMENTS.forEach((item, index) => {
+    const x = item.rx * width
+    const y = item.ry * height
+    const size = item.size
+    const seed = 100 + index
 
-  // 遍历每种装饰类型并绘制
-  decorations.forEach(({ type, count }) => {
-    for (let i = 0; i < count; i++) {
-      // 随机位置
-      const x = Math.random() * width
-      const y = Math.random() * height
-
-      // 随机大小
-      const size = 10 + Math.random() * 30
-
-      // 根据类型绘制不同图形
-      switch (type) {
-        case 'circle':
-          // 圆形：空心描边
-          svg.appendChild(generator.circle(x, y, size, {
-            stroke: '#bdc3c7',     // 浅灰色描边
-            strokeWidth: 1,        // 描边宽度
-            fill: 'none',          // 无填充
-            roughness: 2           // 粗糙度（手绘效果）
-          }))
-          break
-
-        case 'line':
-          // 线条：斜线
-          svg.appendChild(generator.line(x, y, x + size, y + size * 0.3, {
-            stroke: '#bdc3c7',
-            strokeWidth: 1,
-            roughness: 1.5
-          }))
-          break
-
-        case 'squiggle':
-          // 波浪线：使用贝塞尔曲线绘制
-          const path = `M ${x} ${y} Q ${x + size * 0.3} ${y - size * 0.2} ${x + size * 0.5} ${y} T ${x + size} ${y}`
-          svg.appendChild(generator.path(path, {
-            stroke: '#bdc3c7',
-            strokeWidth: 1,
-            roughness: 1.5
-          }))
-          break
-      }
+    if (item.type === 'circle') {
+      svg.appendChild(
+        generator.circle(x, y, size, {
+          stroke: strokeColor,
+          strokeWidth: 1.1,
+          fill: 'none',
+          roughness: 1.8,
+          seed
+        })
+      )
+    } else if (item.type === 'line') {
+      svg.appendChild(
+        generator.line(x, y, x + size, y + size * 0.3, {
+          stroke: strokeColor,
+          strokeWidth: 1.1,
+          roughness: 1.4,
+          seed
+        })
+      )
+    } else {
+      const path = `M ${x} ${y} Q ${x + size * 0.3} ${y - size * 0.25} ${x + size * 0.5} ${y} T ${x + size} ${y}`
+      svg.appendChild(
+        generator.path(path, {
+          stroke: strokeColor,
+          strokeWidth: 1.1,
+          roughness: 1.4,
+          seed
+        })
+      )
     }
   })
 
-  // 将 SVG 添加到容器
   container.appendChild(svg)
-})
+}
+
+onMounted(drawBackground)
+watch(() => themeStore.isDark, drawBackground)
 </script>
 
 <style scoped>
@@ -120,6 +104,7 @@ onMounted(() => {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  pointer-events: none;
   z-index: 0;
 }
 </style>

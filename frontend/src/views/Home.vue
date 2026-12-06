@@ -22,12 +22,13 @@
       <!-- ========== 左侧区域：文章列表 ========== -->
       <section class="left-section">
 
-        <!-- Hero 区域：欢迎语 -->
+        <!-- Hero 区域：手账扉页序言 -->
         <section class="hero-section">
-          <HandDrawnCard class="hero-card">
-            <h1 class="hero-title">欢迎来到我的手绘博客</h1>
-            <p class="hero-subtitle">记录想法，分享技术，热爱生活</p>
-          </HandDrawnCard>
+          <div class="hero-banner">
+            <h1 class="hero-title">{{ siteBannerTitle }}</h1>
+            <p class="hero-subtitle">{{ siteBannerSubtitle }}</p>
+            <HandDrawnDivider class="hero-divider" />
+          </div>
         </section>
 
         <!-- 文章列表区域 -->
@@ -54,9 +55,19 @@
 
           <!-- 文章列表 -->
           <div v-else class="posts-grid">
-            <div v-for="post in posts" :key="post.id" class="post-card-wrapper" @click="readMore(post.id)">
-              <HandDrawnCard :title="post.title" class="post-card" hover-effect
+            <div
+              v-for="post in posts"
+              :key="post.id"
+              class="post-card-wrapper"
+              @mouseenter="prefetchArticle(post.id)"
+            >
+              <HandDrawnCard
+                :title="post.title"
+                class="post-card"
+                hover-effect
+                clickable
                 :aria-label="`阅读文章: ${post.title}`"
+                @click="readMore(post.id)"
               >
               <!-- 文章元信息：标签和日期 -->
               <div class="post-meta">
@@ -100,18 +111,30 @@
               <HandDrawnIcon type="heart" :size="40" />
             </div>
             <div class="author-detail">
-              <h3 class="author-name">博主大大</h3>
-              <p class="author-bio">热爱编程，专注于AI全栈开发</p>
+              <h3 class="author-name">{{ siteSettings.author_name }}</h3>
+              <p class="author-bio">{{ siteSettings.author_bio }}</p>
               <!-- 社交链接 -->
               <div class="social-links">
-                <a href="https://github.com/kaliluying" target="_blank" class="social-link" title="GitHub">
+                <a
+                  v-if="siteSettings.github_url"
+                  :href="siteSettings.github_url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="social-link"
+                  title="GitHub"
+                >
                   <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
                     fill="currentColor">
                     <path
                       d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z" />
                   </svg>
                 </a>
-                <a href="mailto:kaliluying@gmail.com" class="social-link" title="邮箱">
+                <a
+                  v-if="siteSettings.author_email"
+                  :href="`mailto:${siteSettings.author_email}`"
+                  class="social-link"
+                  title="邮箱"
+                >
                   <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none"
                     stroke="currentColor" stroke-width="2">
                     <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
@@ -127,8 +150,7 @@
         <HandDrawnCard class="info-card">
           <SidebarCardTitle icon="heart">公告</SidebarCardTitle>
           <p class="notice-text">
-            欢迎来到我的手绘博客！这里记录了我的学习笔记和生活感悟。
-            如果有任何问题，欢迎留言交流。
+            {{ siteSettings.site_notice }}
           </p>
         </HandDrawnCard>
 
@@ -156,13 +178,15 @@ defineOptions({
 })
 
 // 从 vue 导入 Composition API 工具
-import { computed, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 
 // 从 vue-router 导入路由功能
 import { useRouter } from 'vue-router'
 
 // 从 stores 导入博客状态管理
 import { useBlogStore } from '@/stores/blog'
+import { useSiteSettingsStore } from '@/stores/settings'
+import { blogApi } from '@/api'
 
 // 从 types 导入类型定义
 import type { BlogPost } from '@/types'
@@ -172,6 +196,7 @@ const POSTS_PER_PAGE = 10
 
 // 导入自定义手绘风格组件
 import HandDrawnCard from '@/components/HandDrawnCard.vue'
+import HandDrawnDivider from '@/components/HandDrawnDivider.vue'
 import HandDrawnIcon from '@/components/HandDrawnIcon.vue'
 import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
 import PageDecorations from '@/components/PageDecorations.vue'
@@ -188,16 +213,41 @@ const router = useRouter()
 
 // 博客 Store 实例，用于获取文章数据
 const blogStore = useBlogStore()
+const siteSettingsStore = useSiteSettingsStore()
+const siteSettings = computed(() => siteSettingsStore.settings)
+const siteBannerTitle = computed(() =>
+  siteSettings.value.site_title && siteSettings.value.site_title !== '手绘博客'
+    ? `欢迎来到${siteSettings.value.site_title}`
+    : '欢迎来到我的手绘博客'
+)
+const siteBannerSubtitle = computed(
+  () => siteSettings.value.site_subtitle || '记录想法，分享技术，热爱生活'
+)
 
 // ========== 生命周期 ==========
 
 /**
  * 组件挂载时获取文章列表
- * onMounted 是 Vue 的生命周期钩子，在 DOM 渲染完成后执行
  */
-onMounted(() => {
-  blogStore.fetchPosts(1, POSTS_PER_PAGE)
+onMounted(async () => {
+  await siteSettingsStore.fetchPublicSettings?.()
+  const configuredSize = Number(siteSettings.value.posts_per_page)
+  const initialSize =
+    Number.isFinite(configuredSize) && configuredSize >= 1 && configuredSize <= 50
+      ? configuredSize
+      : POSTS_PER_PAGE
+  blogStore.fetchPosts(1, initialSize)
   updateSEO()
+  try {
+    const tags = typeof blogStore.fetchTags === 'function'
+      ? await blogStore.fetchTags()
+      : await blogApi.getTags()
+    if (Array.isArray(tags) && tags.length > 0) {
+      remoteTags.value = tags.map((t) => t.name)
+    }
+  } catch {
+    // 回退到当前页文章提取的标签
+  }
 })
 
 /**
@@ -221,7 +271,7 @@ const updateSEO = () => {
   }
 
   Object.entries(metaMap).forEach(([name, content]) => {
-    let meta = document.querySelector(`meta[name="${name}"], meta[property="${name}"]`)
+    const meta = document.querySelector(`meta[name="${name}"], meta[property="${name}"]`)
     if (meta) {
       meta.setAttribute('content', content)
     }
@@ -262,11 +312,15 @@ const totalCount = computed(() => blogStore.totalCount)
 const currentPage = computed(() => blogStore.currentPage)
 const pageSize = computed(() => blogStore.pageSize)
 
+const remoteTags = ref<string[]>([])
+
 /**
- * 获取所有标签（去重）
- * 使用 Set 数据结构自动去重，然后转为数组
+ * 获取所有标签（优先全站标签列表，未加载时回退到当前页标签并去重）
  */
 const allTags = computed(() => {
+  if (remoteTags.value.length > 0) {
+    return remoteTags.value
+  }
   const tags = new Set<string>()
   posts.value.forEach((post: BlogPost) => {
     ; (post.tags || []).forEach((tag: string) => tags.add(tag))
@@ -275,6 +329,15 @@ const allTags = computed(() => {
 })
 
 // ========== 方法 ==========
+
+let articleRoutePrefetched = false
+const prefetchArticle = (id: number) => {
+  if (!articleRoutePrefetched) {
+    articleRoutePrefetched = true
+    void import('@/views/Article.vue')
+  }
+  blogStore.prefetchPost?.(id)
+}
 
 /**
  * 阅读更多：跳转到文章详情页
@@ -327,41 +390,46 @@ const goToTag = (tag: string) => {
 }
 
 .hero-section {
-  display: flex;
-  justify-content: center;
-  padding: 40px 0;
+  padding: 20px 0 8px;
 }
 
-.hero-card {
-  width: 100%;
-  text-align: center;
+.hero-banner {
+  text-align: left;
+  padding: 8px 4px 12px;
 }
 
 .hero-title {
-  font-family: 'Caveat', cursive;
-  font-size: 2.5rem;
+  font-family: var(--font-display);
+  font-size: 2.35rem;
+  font-weight: 700;
   color: var(--text-primary);
-  margin: 0 0 12px 0;
+  margin: 0 0 8px 0;
+  line-height: 1.25;
 }
 
 .hero-subtitle {
-  font-size: 1.1rem;
+  font-size: 1.05rem;
   color: var(--text-secondary);
-  margin: 0;
+  margin: 0 0 14px 0;
+}
+
+.hero-divider {
+  max-width: 320px;
 }
 
 .posts-section {
-  padding: 20px 0;
+  padding: 12px 0 24px;
 }
 
 .section-title {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-family: 'Caveat', cursive;
-  font-size: 2rem;
+  gap: 10px;
+  font-family: var(--font-display);
+  font-size: 1.65rem;
+  font-weight: 700;
   color: var(--text-primary);
-  margin-bottom: 24px;
+  margin-bottom: 20px;
 }
 
 .posts-grid {
@@ -530,14 +598,25 @@ const goToTag = (tag: string) => {
   transform: scale(1.1) rotate(-2deg);
 }
 
-/* 响应式：小屏幕隐藏右侧 */
+/* 响应式：小屏幕将侧边栏排到文章列表下方，保留标签云与热门文章 */
 @media (max-width: 768px) {
+  .blog-home {
+    padding: 14px;
+  }
+
   .main-container {
     flex-direction: column;
+    gap: 24px;
+  }
+
+  .hero-title {
+    font-size: 1.85rem;
   }
 
   .right-section {
-    display: none;
+    width: 100%;
+    min-width: 0;
+    position: static;
   }
 }
 </style>

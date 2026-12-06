@@ -91,13 +91,17 @@ export const useAdminStore = defineStore('admin', () => {
     }
   }
 
+  const clearSession = () => {
+    token.value = null
+    localStorage.removeItem('adminToken')
+  }
+
   /**
    * 管理员登出
    * JWT 是无状态的，只需移除客户端 token
    */
   const logout = async () => {
-    token.value = null
-    localStorage.removeItem('adminToken')
+    clearSession()
     router.push('/')
   }
 
@@ -119,6 +123,7 @@ export const useAdminStore = defineStore('admin', () => {
     init,
     login,
     logout,
+    clearSession,
     getAuthHeader
   }
 })

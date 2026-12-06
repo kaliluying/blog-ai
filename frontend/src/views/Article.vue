@@ -12,6 +12,14 @@
 <template>
   <!-- 页面容器 -->
   <div class="article-page">
+    <!-- 顶部阅读进度条 -->
+    <div
+      v-if="post"
+      class="reading-progress"
+      :style="{ width: `${readingProgress}%` }"
+      aria-hidden="true"
+    ></div>
+
     <!-- 手绘风格背景 -->
     <HandDrawnBackground />
 
@@ -70,14 +78,56 @@
                   </n-tag>
                   <!-- 阅读量 -->
                   <span class="article-views">{{ post.view_count || 0 }} 次阅读</span>
+                  <!-- 预计阅读时间 -->
+                  <span class="article-reading-time">约 {{ readingTimeMinutes }} 分钟读完</span>
                   <!-- 发布日期 -->
                   <span class="article-date">{{ formatDate(post.date) }}</span>
                 </div>
               </div>
 
+              <!-- 移动端/平板折叠式目录 -->
+              <details v-if="headings.length > 0" class="mobile-toc">
+                <summary class="mobile-toc-summary">文章目录（{{ headings.length }} 节）</summary>
+                <ul class="mobile-toc-list">
+                  <li
+                    v-for="heading in headings"
+                    :key="heading.id"
+                    :class="['mobile-toc-item', `level-${heading.level}`]"
+                    @click="scrollToHeading(heading.id)"
+                  >
+                    {{ heading.text }}
+                  </li>
+                </ul>
+              </details>
+
               <!-- 文章内容：使用 v-html 渲染 Markdown 转换后的 HTML（已消毒） -->
-              <div class="article-content" ref="contentRef" v-html="safeContent"></div>
+              <div class="article-content markdown-body" ref="contentRef" v-html="safeContent"></div>
             </HandDrawnCard>
+
+            <!-- 上一篇 / 下一篇导航 -->
+            <nav v-if="adjacentPosts.prev || adjacentPosts.next" class="adjacent-nav" aria-label="上下篇导航">
+              <div
+                v-if="adjacentPosts.prev"
+                class="adjacent-item prev"
+                tabindex="0"
+                @click="router.push(`/article/${adjacentPosts.prev.id}`)"
+                @keydown.enter="router.push(`/article/${adjacentPosts.prev.id}`)"
+              >
+                <span class="adjacent-label">← 上一篇</span>
+                <span class="adjacent-title">{{ adjacentPosts.prev.title }}</span>
+              </div>
+              <div v-else class="adjacent-spacer"></div>
+              <div
+                v-if="adjacentPosts.next"
+                class="adjacent-item next"
+                tabindex="0"
+                @click="router.push(`/article/${adjacentPosts.next.id}`)"
+                @keydown.enter="router.push(`/article/${adjacentPosts.next.id}`)"
+              >
+                <span class="adjacent-label">下一篇 →</span>
+                <span class="adjacent-title">{{ adjacentPosts.next.title }}</span>
+              </div>
+            </nav>
 
             <RelatedPosts v-if="post && post.tags && post.tags.length > 0" :post-id="post.id" :tags="post.tags" />
 
@@ -130,7 +180,7 @@ import PageDecorations from '@/components/PageDecorations.vue'
 
 // 导入 API 和工具函数
 import { blogApi, commentApi } from '@/api'
-import type { BlogPost, Comment } from '@/types'
+import type { BlogPost, Comment, AdjacentPostsResponse } from '@/types'
 import { renderMarkdownWithCodeSafe } from '@/utils/markdown'
 import { formatDate } from '@/utils/date'
 
@@ -192,6 +242,9 @@ const error = ref<string | null>(null)
 // 评论列表
 const comments = ref<Comment[]>([])
 
+// 上下篇导航
+const adjacentPosts = ref<AdjacentPostsResponse>({ prev: null, next: null })
+
 // 评论排序方式
 const commentSortOrder = ref<'newest' | 'oldest'>('newest')
 
@@ -200,6 +253,25 @@ const headings = ref<Array<{ id: string; text: string; level: number }>>([])
 
 // 当前高亮的标题 ID
 const activeHeadingId = ref<string>('')
+
+// 顶部阅读进度（0 - 100）
+const readingProgress = ref(0)
+
+const updateReadingProgress = () => {
+  const scrollTop = window.scrollY
+  const docHeight = document.documentElement.scrollHeight - window.innerHeight
+  if (docHeight <= 0) {
+    readingProgress.value = 0
+    return
+  }
+  readingProgress.value = Math.min(100, Math.max(0, (scrollTop / docHeight) * 100))
+}
+
+const readingTimeMinutes = computed(() => {
+  const raw = (post.value?.content || '').replace(/```[\s\S]*?```/g, ' ').trim()
+  if (!raw) return 1
+  return Math.max(1, Math.ceil(raw.length / 350))
+})
 
 // 滚动观察器
 let scrollObserver: IntersectionObserver | null = null
@@ -369,7 +441,7 @@ const updateSEO = () => {
   })
 
   // 更新 canonical
-  let canonical = document.querySelector('link[rel="canonical"]')
+  const canonical = document.querySelector('link[rel="canonical"]')
   if (canonical) {
     canonical.setAttribute('href', url)
   }
@@ -413,22 +485,15 @@ const handleCommentSortChange = (order: 'newest' | 'oldest') => {
  * 从后端 API 获取单篇文章的数据
  */
 const fetchPost = async () => {
-  loading.value = true   // 开始加载
-  error.value = null     // 清空错误
+  error.value = null
+  const currentPostId = postId.value
+  const cachedPost = blogStore.getCachedPost?.(currentPostId)
 
-  try {
-    // 调用 API 获取文章
-    post.value = await blogApi.getPost(postId.value)
-
-    // 获取评论
-    await fetchComments()
-
-    // 更新 SEO
+  if (cachedPost) {
+    post.value = cachedPost
+    loading.value = false
     updateSEO()
-
-    // 等待 DOM 更新后设置代码块复制按钮和目录
     await nextTick()
-    // 使用 requestAnimationFrame 确保 DOM 完全渲染
     requestAnimationFrame(() => {
       if (contentRef.value) {
         setupCopyButtons(contentRef.value)
@@ -437,20 +502,53 @@ const fetchPost = async () => {
         setupLazyImages()
       }
     })
+  } else {
+    loading.value = true
+  }
 
-    // 记录浏览并更新阅读量（在获取文章完成后调用）
-    const newViewCount = await blogStore.recordAndGetViewCount(postId.value)
-    // 如果 post.value 存在且不在缓存中，手动更新阅读量
-    if (post.value) {
-      post.value.view_count = newViewCount
+  try {
+    const [postResult, commentsResult, adjacentResult] = await Promise.allSettled([
+      cachedPost
+        ? Promise.resolve(cachedPost)
+        : (blogStore.loadPostDetail ? blogStore.loadPostDetail(currentPostId) : blogApi.getPost(currentPostId)),
+      commentApi.getComments(currentPostId, commentSortOrder.value),
+      blogApi.getAdjacentPosts(currentPostId),
+    ])
+
+    if (postResult.status === 'rejected') {
+      throw postResult.reason
     }
+
+    comments.value = commentsResult.status === 'fulfilled' ? commentsResult.value : []
+    adjacentPosts.value =
+      adjacentResult.status === 'fulfilled' ? adjacentResult.value : { prev: null, next: null }
+
+    if (!cachedPost) {
+      post.value = postResult.value
+      updateSEO()
+      loading.value = false
+      await nextTick()
+      requestAnimationFrame(() => {
+        if (contentRef.value) {
+          setupCopyButtons(contentRef.value)
+          extractHeadings()
+          setupScrollObserver()
+          setupLazyImages()
+        }
+      })
+    }
+
+    // 异步记录阅读量，不阻塞正文渲染
+    blogStore.recordAndGetViewCount(currentPostId).then((newViewCount) => {
+      if (post.value && post.value.id === currentPostId && newViewCount > 0) {
+        post.value.view_count = newViewCount
+      }
+    })
   } catch (e) {
-    // 获取失败：设置错误信息
     error.value = '获取文章失败'
     console.error(e)
     post.value = null
-  } finally {
-    loading.value = false  // 结束加载
+    loading.value = false
   }
 }
 
@@ -462,38 +560,59 @@ const fetchPost = async () => {
 const safeContent = computed(() => {
   const html = renderMarkdownWithCodeSafe(post.value?.content || '')
   // 将外部图片的 src 转为 data-src（保留 base64 图片的 src）
-  return html.replace(/<img([^>]+)src="(https?:\/\/[^"]+)"/g, '<img$1data-src="$2"')
+  return html.replace(/<img([^>]*?)\ssrc="(https?:\/\/[^"]+)"/g, '<img$1 data-src="$2"')
 })
 
 // ========== 生命周期 ==========
 
 // 组件挂载时获取文章
 onMounted(async () => {
+  window.addEventListener('scroll', updateReadingProgress, { passive: true })
   await fetchPost()  // fetchPost 内部会调用 recordView
+  updateReadingProgress()
 })
 
-// 监听路由参数变化（文章 ID 变化时重新获取）
+// 监听路由参数变化（文章 ID 变化时清理旧资源并重新获取）
 watch(() => route.params.id, async () => {
-  cleanupLazyImages()  // 清理之前的懒加载观察者
-  post.value = null  // 先清空文章，确保触发更新
-  await fetchPost()  // fetchPost 内部会调用 recordView
-})
-
-// 组件卸载时清理，防止内存泄漏
-onUnmounted(() => {
   if (contentRef.value) {
     cleanupCopyButtons(contentRef.value)
   }
   cleanupScrollObserver()
   cleanupLazyImages()
+  headings.value = []
+  activeHeadingId.value = ''
+  adjacentPosts.value = { prev: null, next: null }
+  post.value = null  // 先清空文章，确保触发更新
+  await fetchPost()  // fetchPost 内部会调用 recordView
+})
+
+// 组件卸载时清理，防止内存泄漏并恢复页面标题
+onUnmounted(() => {
+  window.removeEventListener('scroll', updateReadingProgress)
+  if (contentRef.value) {
+    cleanupCopyButtons(contentRef.value)
+  }
+  cleanupScrollObserver()
+  cleanupLazyImages()
+  document.title = '手绘博客'
 })
 </script>
 
 <style scoped>
+.reading-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 3px;
+  background: var(--accent-color);
+  z-index: 200;
+  transition: width 0.1s linear;
+}
+
 .article-page {
   position: relative;
   min-height: 100vh;
-  padding: 40px 20px;
+  padding: 36px 20px;
 }
 
 .article-container {
@@ -570,10 +689,12 @@ onUnmounted(() => {
 }
 
 .article-title {
-  font-family: 'Caveat', cursive;
-  font-size: 2.5rem;
+  font-family: var(--font-display);
+  font-size: 2.35rem;
+  font-weight: 700;
+  line-height: 1.3;
   color: var(--text-primary);
-  margin: 16px 0 16px 0;
+  margin: 16px 0;
   padding: 0 60px;
 }
 
@@ -585,46 +706,102 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 
-.article-date {
+.article-date,
+.article-views,
+.article-reading-time {
   color: var(--text-secondary);
+  font-size: 0.9rem;
 }
 
-.article-views {
+.mobile-toc {
+  display: none;
+  margin-top: 20px;
+  padding: 12px 14px;
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border-subtle);
+  border-radius: 8px;
+}
+
+.mobile-toc-summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mobile-toc-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.mobile-toc-item {
+  padding: 5px 0;
   color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 0.92rem;
+}
+
+.mobile-toc-item:hover {
+  color: var(--accent-secondary);
+}
+
+.mobile-toc-item.level-2 {
+  padding-left: 14px;
+}
+
+.mobile-toc-item.level-3 {
+  padding-left: 28px;
+  font-size: 0.86rem;
+}
+
+@media (max-width: 1024px) {
+  .mobile-toc {
+    display: block;
+  }
 }
 
 .article-content {
-  padding: 20px 0;
-  line-height: 1.8;
+  padding: 24px 4px 12px;
+  line-height: 1.85;
   color: var(--text-primary);
-  font-size: 1.1rem;
+  font-size: 1.05rem;
+  word-break: break-word;
 }
 
-.article-content p {
-  margin-bottom: 16px;
+.article-content :deep(p) {
+  margin: 0 0 16px;
 }
 
 .article-content :deep(h1),
 .article-content :deep(h2),
 .article-content :deep(h3) {
-  margin: 24px 0 12px;
+  margin: 28px 0 12px;
+  font-family: var(--font-display);
+  line-height: 1.35;
   color: var(--text-primary);
+}
+
+.article-content :deep(hr) {
+  border: none;
+  border-top: 1.5px dashed var(--border-subtle);
+  margin: 24px 0;
 }
 
 .article-content :deep(pre) {
   background: var(--code-bg);
+  border: 1px solid var(--border-subtle);
   padding: 16px;
   border-radius: 8px;
   overflow-x: auto;
-  margin: 16px 0;
+  margin: 18px 0;
 }
 
 .article-content :deep(code) {
   background: var(--code-bg);
   padding: 2px 6px;
   border-radius: 4px;
-  font-family: 'Fira Code', 'Consolas', monospace;
-  font-size: 0.9em;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
 }
 
 .article-content :deep(pre code) {
@@ -634,15 +811,21 @@ onUnmounted(() => {
 
 .article-content :deep(blockquote) {
   margin: 16px 0;
-  padding: 8px 16px;
-  border-left: 4px solid #3498db;
+  padding: 10px 16px;
+  border-left: 4px solid var(--accent-color);
   background: var(--blockquote-bg);
+  border-radius: 0 6px 6px 0;
   color: var(--text-secondary);
 }
 
+.article-content :deep(ul),
+.article-content :deep(ol) {
+  margin: 12px 0 16px;
+  padding-left: 24px;
+}
+
 .article-content :deep(li) {
-  margin-left: 24px;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .article-content :deep(del) {
@@ -650,12 +833,16 @@ onUnmounted(() => {
 }
 
 .article-content :deep(a) {
-  color: #3498db;
+  color: var(--accent-secondary);
+  text-underline-offset: 3px;
 }
 
 .article-content :deep(img) {
+  display: block;
   max-width: 100%;
+  margin: 18px auto;
   border-radius: 8px;
+  border: 1px solid var(--border-subtle);
   opacity: 0;
   transition: opacity 0.3s ease-in;
 }
@@ -698,6 +885,59 @@ onUnmounted(() => {
 .not-found {
   display: flex;
   justify-content: center;
+}
+
+.adjacent-nav {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.adjacent-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  background: var(--card-bg);
+  border: 1.5px dashed var(--border-color);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+
+.adjacent-item:hover {
+  transform: translateY(-2px);
+  border-style: solid;
+}
+
+.adjacent-item.next {
+  text-align: right;
+}
+
+.adjacent-label {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.adjacent-title {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .adjacent-nav {
+    grid-template-columns: 1fr;
+  }
+
+  .adjacent-item.next {
+    text-align: left;
+  }
 }
 
 .skeleton-container {

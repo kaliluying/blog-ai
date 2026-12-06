@@ -124,19 +124,18 @@ const readMore = (id: number) => {
   flex-shrink: 0;
 }
 
-/* 前三名使用特殊颜色 */
 .popular-post-item:nth-child(1) .popular-post-rank {
-  background: #f1c40f;
+  background: var(--accent-color);
   color: #fff;
 }
 
 .popular-post-item:nth-child(2) .popular-post-rank {
-  background: #95a5a6;
+  background: var(--border-color);
   color: #fff;
 }
 
 .popular-post-item:nth-child(3) .popular-post-rank {
-  background: #e67e22;
+  background: #b7791f;
   color: #fff;
 }
 

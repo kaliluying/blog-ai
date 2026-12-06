@@ -44,4 +44,6 @@ config.global.stubs = {
   'n-tag': true,
   'n-button': true,
   'n-pagination': true,
+  'n-skeleton': true,
+  'n-empty': true,
 }

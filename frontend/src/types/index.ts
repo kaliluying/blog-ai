@@ -21,6 +21,7 @@ export interface BlogPost {
   created_at: string            // 创建时间
   updated_at: string            // 更新时间
   view_count: number            // 阅读量
+  status?: 'draft' | 'published' // 文章状态
   is_scheduled?: boolean        // 是否定时发布（未来时间）
 }
 
@@ -33,6 +34,7 @@ export interface BlogPostCreate {
   content: string
   tags: string[]
   publish_date?: string  // 定时发布时间（可选）
+  status?: 'draft' | 'published'
 }
 
 /**
@@ -44,6 +46,31 @@ export interface BlogPostUpdate {
   content?: string
   tags?: string[]
   publish_date?: string  // 定时发布时间（可选）
+  status?: 'draft' | 'published'
+}
+
+export interface AdjacentPostItem {
+  id: number
+  title: string
+  date: string
+}
+
+export interface AdjacentPostsResponse {
+  prev: AdjacentPostItem | null
+  next: AdjacentPostItem | null
+}
+
+export interface PublicSettings {
+  site_title: string
+  site_subtitle: string
+  site_description: string
+  site_notice: string
+  author_name: string
+  author_bio: string
+  github_url: string
+  author_email: string
+  comment_enabled: string
+  posts_per_page: string
 }
 
 /**
@@ -153,6 +180,7 @@ export interface DashboardStats {
   total_comments: number
   total_views: number
   scheduled_posts: number
+  draft_posts?: number
   monthly_posts: MonthlyPostStats[]
 }
 

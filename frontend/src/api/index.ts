@@ -24,6 +24,8 @@ import type {
   DashboardStats,
   AdminComment,
   AdminCommentsResponse,
+  AdjacentPostsResponse,
+  PublicSettings,
 } from '@/types'
 
 /**
@@ -78,11 +80,12 @@ api.interceptors.response.use(
   (error: unknown) => {
     const axiosError = error as import('axios').AxiosError
 
-    // 401 未授权 - 清除失效的 token
+    // 401 未授权 - 清除失效的 token 并派发全局登出事件
     if (axiosError.response?.status === 401) {
       localStorage.removeItem('adminToken')
-      // 可扩展：发送事件通知用户需要重新登录
-      // dispatch('auth/logout')
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('auth:unauthorized'))
+      }
     }
 
     // 返回统一格式的错误信息
@@ -107,19 +110,37 @@ export const blogApi = {
    * @param skip 跳过的记录数，默认 0
    * @param limit 返回的最大记录数，默认 100
    * @param includeScheduled 是否包含定时发布的文章，默认 false
+   * @param tag 可选标签筛选
    * @returns Promise<BlogPost[]> 文章数组
    */
-  getPosts: async (skip: number = 0, limit: number = 100, includeScheduled: boolean = false): Promise<BlogPost[]> => {
-    return api.get('/api/posts', { params: { skip, limit, include_scheduled: includeScheduled } })
+  getPosts: async (
+    skip: number = 0,
+    limit: number = 100,
+    includeScheduled: boolean = false,
+    tag?: string
+  ): Promise<BlogPost[]> => {
+    return api.get('/api/posts', {
+      params: { skip, limit, include_scheduled: includeScheduled, ...(tag ? { tag } : {}) }
+    })
   },
 
   /**
    * 获取文章总数
+   * @param tag 可选标签筛选
    * @returns Promise<number> 文章总数
    */
-  getPostCount: async (): Promise<number> => {
-    const response = (await api.get('/api/posts/count')) as { count: number }
+  getPostCount: async (tag?: string): Promise<number> => {
+    const response = (await api.get('/api/posts/count', {
+      params: tag ? { tag } : undefined
+    })) as { count: number }
     return response.count ?? 0
+  },
+
+  /**
+   * 获取所有已发布文章的标签及文章数
+   */
+  getTags: async (): Promise<Array<{ name: string; count: number }>> => {
+    return api.get('/api/tags')
   },
 
   /**
@@ -185,6 +206,13 @@ export const blogApi = {
    */
   getRelatedPosts: async (postId: number, limit: number = 5): Promise<BlogPost[]> => {
     return api.get(`/api/posts/${postId}/related`, { params: { limit } })
+  },
+
+  /**
+   * 获取上一篇/下一篇文章导航
+   */
+  getAdjacentPosts: async (postId: number): Promise<AdjacentPostsResponse> => {
+    return api.get(`/api/posts/${postId}/adjacent`)
   },
 }
 
@@ -370,6 +398,22 @@ export const adminApi = {
   deleteComment: async (commentId: number): Promise<void> => {
     return api.delete(`/api/comments/${commentId}`)
   },
+
+  batchDeletePosts: async (ids: number[]): Promise<{ deleted: number }> => {
+    return api.post('/api/admin/posts/batch-delete', { ids })
+  },
+
+  batchUpdatePostTags: async (
+    ids: number[],
+    tags: string[],
+    mode: 'add' | 'replace' = 'add'
+  ): Promise<{ updated: number }> => {
+    return api.post('/api/admin/posts/batch-tags', { ids, tags, mode })
+  },
+
+  exportPostsZip: async (): Promise<Blob> => {
+    return api.get('/api/admin/export', { responseType: 'blob' })
+  },
 }
 
 // ========== 设置 API ==========
@@ -385,6 +429,13 @@ export interface SettingsResponse {
 }
 
 export const settingsApi = {
+  /**
+   * 获取公开站点配置
+   */
+  getPublicSettings: async (): Promise<PublicSettings> => {
+    return api.get('/api/settings/public')
+  },
+
   /**
    * 获取所有设置
    * @returns Promise<SettingsResponse> 设置列表

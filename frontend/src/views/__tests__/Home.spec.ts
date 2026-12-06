@@ -14,6 +14,27 @@ vi.mock('vue-router', () => ({
   }),
 }))
 
+// Mock API
+vi.mock('@/api', () => ({
+  blogApi: {
+    getTags: vi.fn().mockResolvedValue([]),
+  },
+  settingsApi: {
+    getPublicSettings: vi.fn().mockResolvedValue({
+      site_title: '手绘博客',
+      site_subtitle: '记录想法，分享技术，热爱生活',
+      site_description: '记录想法，分享技术，热爱生活',
+      site_notice: '测试公告',
+      author_name: '博主大大',
+      author_bio: '热爱编程',
+      github_url: 'https://github.com/kaliluying',
+      author_email: 'kaliluying@gmail.com',
+      comment_enabled: 'true',
+      posts_per_page: '10',
+    }),
+  },
+}))
+
 // Mock blog store
 const mockPosts = [
   {

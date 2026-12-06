@@ -25,7 +25,7 @@
     </div>
 
     <!-- 评论表单（匿名评论） -->
-    <div class="comment-form">
+    <div v-if="commentsEnabled" class="comment-form">
       <p class="comment-hint">支持 Markdown 格式，最多支持 3 级回复</p>
       <n-input v-model:value="newComment" type="textarea" placeholder="写下你的评论..." :rows="3" />
       <div class="form-actions">
@@ -39,6 +39,9 @@
           发布评论
         </n-button>
       </div>
+    </div>
+    <div v-else class="comments-closed-banner">
+      当前站点已暂时关闭评论功能，历史评论仍可查看。
     </div>
 
     <!-- 评论列表 -->
@@ -162,11 +165,21 @@
 // 从 vue 导入 Composition API 工具
 import { ref, onMounted, computed } from 'vue'
 
-// 从 naive-ui 导入消息提示
-import { useMessage } from 'naive-ui'
+// 从 naive-ui 导入消息提示与按需组件
+import {
+  useMessage,
+  NRadioGroup,
+  NRadioButton,
+  NTooltip,
+  NPopconfirm,
+  NEmpty,
+  NButton,
+  NInput
+} from 'naive-ui'
 
-// 从 stores 导入认证状态管理
+// 从 stores 导入认证与配置状态管理
 import { useAdminStore } from '@/stores/auth'
+import { useSiteSettingsStore } from '@/stores/settings'
 
 // 从 api 导入评论 API
 import { commentApi } from '@/api'
@@ -212,6 +225,8 @@ const message = useMessage()
 
 // 认证 Store 实例（用于判断是否为管理员）
 const adminStore = useAdminStore()
+const siteSettingsStore = useSiteSettingsStore()
+const commentsEnabled = computed(() => siteSettingsStore.settings.comment_enabled !== 'false')
 
 // ========== 响应式状态 ==========
 
@@ -433,6 +448,16 @@ onMounted(async () => {
 
 .comment-sort {
   margin-bottom: 20px;
+}
+
+.comments-closed-banner {
+  padding: 14px 16px;
+  margin-bottom: 20px;
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border-subtle);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  text-align: center;
 }
 
 .comment-form {

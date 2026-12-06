@@ -38,6 +38,15 @@
 
         <!-- 表单区域 -->
         <div v-if="!loading" class="form-container">
+          <!-- 本地自动草稿恢复提示 -->
+          <div v-if="pendingLocalDraft" class="local-draft-banner">
+            <span>检测到上次未提交的本地草稿（{{ formatDraftTime(pendingLocalDraft.savedAt) }}）</span>
+            <div class="draft-banner-actions">
+              <n-button size="tiny" type="primary" @click="restoreLocalDraft">恢复草稿</n-button>
+              <n-button size="tiny" quaternary @click="discardLocalDraft">忽略</n-button>
+            </div>
+          </div>
+
           <!-- 标题输入 -->
           <div class="form-row">
             <span class="form-label">标题</span>
@@ -85,9 +94,12 @@
             />
           </div>
 
-          <!-- 内容编辑/预览 -->
+          <!-- 内容编辑/预览/分栏 -->
           <div class="form-row">
-            <span class="form-label">内容</span>
+            <div class="editor-header-row">
+              <span class="form-label">内容</span>
+              <span v-if="lastAutoSavedText" class="autosave-hint">{{ lastAutoSavedText }}</span>
+            </div>
             <div class="editor-container">
               <!-- 编辑器标签页 -->
               <div class="editor-tabs">
@@ -99,23 +111,41 @@
                   size="small">
                   预览
                 </n-button>
+                <n-button :type="editorMode === 'split' ? 'primary' : 'default'" @click="editorMode = 'split'"
+                  size="small" class="split-tab-btn">
+                  分栏预览
+                </n-button>
               </div>
 
-              <!-- 编辑模式：Markdown 输入框 -->
-              <n-input v-if="editorMode === 'edit'" v-model:value="formData.content" type="textarea"
-                placeholder="支持 Markdown 语法&#10;&#10;**粗体** *斜体* ~~删除线~~&#10;# 一级标题&#10;## 二级标题&#10;- 列表项&#10;> 引用&#10;`代码`&#10;```代码块```"
-                :rows="16" class="markdown-editor" />
+              <div :class="['editor-body', `mode-${editorMode}`]">
+                <!-- 编辑框 -->
+                <n-input
+                  v-if="editorMode === 'edit' || editorMode === 'split'"
+                  v-model:value="formData.content"
+                  type="textarea"
+                  placeholder="支持 Markdown / GFM 表格 / 任务列表 / 代码高亮&#10;&#10;**粗体** *斜体* ~~删除线~~&#10;# 一级标题&#10;- [x] 任务项&#10;| 列1 | 列2 |&#10;```python&#10;print('hello')&#10;```"
+                  :rows="18"
+                  class="markdown-editor"
+                />
 
-              <!-- 预览模式：渲染后的 HTML -->
-              <div v-else class="markdown-preview" v-html="renderedContent"></div>
+                <!-- 预览区域 -->
+                <div
+                  v-if="editorMode === 'preview' || editorMode === 'split'"
+                  class="markdown-preview markdown-body"
+                  v-html="renderedContent"
+                ></div>
+              </div>
             </div>
           </div>
 
           <!-- 表单操作按钮 -->
           <div class="form-actions">
             <n-button @click="router.back()">取消</n-button>
-            <n-button type="primary" :loading="submitting" @click="handleSubmit">
-              {{ isEditMode ? '保存修改' : '发布文章' }}
+            <n-button :loading="submitting" @click="handleSubmit('draft')">
+              保存为草稿
+            </n-button>
+            <n-button type="primary" :loading="submitting" @click="handleSubmit('published')">
+              {{ isEditMode ? (currentStatus === 'draft' ? '发布文章' : '保存修改') : '发布文章' }}
             </n-button>
           </div>
         </div>
@@ -136,7 +166,15 @@ import { useDebounceFn } from '@vueuse/core'
 import { useRouter, useRoute } from 'vue-router'
 
 // 从 naive-ui 导入消息提示和对话框
-import { useMessage } from 'naive-ui'
+import {
+  useMessage,
+  NButton,
+  NInput,
+  NDynamicTags,
+  NSwitch,
+  NDatePicker,
+  NSpin
+} from 'naive-ui'
 
 // 导入自定义手绘风格组件
 import HandDrawnCard from '@/components/HandDrawnCard.vue'
@@ -148,8 +186,9 @@ import { blogApi } from '@/api'
 import type { BlogPostCreate } from '@/types'
 import { renderMarkdownSafe } from '@/utils/markdown'
 
-// 导入 auth store
+// 导入 stores
 import { useAuthStore } from '@/stores/auth'
+import { useBlogStore } from '@/stores/blog'
 
 // ========== 类型定义 ==========
 
@@ -172,6 +211,7 @@ const message = useMessage()
 
 // 认证状态
 const authStore = useAuthStore()
+const blogStore = useBlogStore()
 
 // ========== 辅助函数 ==========
 
@@ -196,8 +236,75 @@ const loading = ref(false)
 // 提交状态（控制按钮 loading）
 const submitting = ref(false)
 
-// 编辑器模式：'edit' 编辑模式 | 'preview' 预览模式
-const editorMode = ref<'edit' | 'preview'>('edit')
+// 编辑器模式：'edit' | 'preview' | 'split'
+const editorMode = ref<'edit' | 'preview' | 'split'>('split')
+const currentStatus = ref<'draft' | 'published'>('published')
+
+interface LocalDraftPayload {
+  title: string
+  excerpt: string
+  content: string
+  tags: string[]
+  savedAt: number
+}
+
+const pendingLocalDraft = ref<LocalDraftPayload | null>(null)
+const lastAutoSavedText = ref('')
+const draftStorageKey = computed(() =>
+  isEditMode.value && postId.value !== null
+    ? `blog_local_draft_post_${postId.value}`
+    : 'blog_local_draft_new'
+)
+
+const formatDraftTime = (ts: number) => {
+  const d = new Date(ts)
+  return `${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
+}
+
+const saveLocalDraft = useDebounceFn(() => {
+  if (!formData.value.title && !formData.value.excerpt && !formData.value.content) return
+  try {
+    const payload: LocalDraftPayload = {
+      title: formData.value.title,
+      excerpt: formData.value.excerpt,
+      content: formData.value.content,
+      tags: [...(formData.value.tags || [])],
+      savedAt: Date.now()
+    }
+    localStorage.setItem(draftStorageKey.value, JSON.stringify(payload))
+    lastAutoSavedText.value = `本地草稿已自动保存于 ${formatDraftTime(payload.savedAt)}`
+  } catch {
+    // 忽略存储配额限制
+  }
+}, 800)
+
+const checkLocalDraft = () => {
+  try {
+    const raw = localStorage.getItem(draftStorageKey.value)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as LocalDraftPayload
+    if (parsed && (parsed.title || parsed.content || parsed.excerpt)) {
+      pendingLocalDraft.value = parsed
+    }
+  } catch {
+    localStorage.removeItem(draftStorageKey.value)
+  }
+}
+
+const restoreLocalDraft = () => {
+  if (!pendingLocalDraft.value) return
+  formData.value.title = pendingLocalDraft.value.title || ''
+  formData.value.excerpt = pendingLocalDraft.value.excerpt || ''
+  formData.value.content = pendingLocalDraft.value.content || ''
+  formData.value.tags = pendingLocalDraft.value.tags || []
+  pendingLocalDraft.value = null
+  message.success('已恢复本地草稿')
+}
+
+const discardLocalDraft = () => {
+  pendingLocalDraft.value = null
+  localStorage.removeItem(draftStorageKey.value)
+}
 
 // 表单数据
 const formData = ref<FormData>({
@@ -248,6 +355,7 @@ const fetchPost = async () => {
   loading.value = true
   try {
     const post = await blogApi.getPost(postId.value)
+    currentStatus.value = post.status === 'draft' ? 'draft' : 'published'
     formData.value = {
       title: post.title,
       excerpt: post.excerpt,
@@ -336,7 +444,7 @@ const checkTitleDuplicate = async () => {
  * 处理表单提交
  * 验证表单数据并调用 API 创建或更新文章
  */
-const handleSubmit = async () => {
+const handleSubmit = async (targetStatus: 'draft' | 'published' = 'published') => {
   // 检查标题是否存在
   if (titleValidation.value.exists) {
     message.warning('标题已存在，请使用其他标题')
@@ -356,7 +464,7 @@ const handleSubmit = async () => {
   }
 
   // 如果启用了定时发布但没有设置时间
-  if (enableSchedule.value && publishDateValue.value === null) {
+  if (targetStatus === 'published' && enableSchedule.value && publishDateValue.value === null) {
     message.warning('请设置定时发布时间')
     return
   }
@@ -369,22 +477,24 @@ const handleSubmit = async () => {
       title: formData.value.title,
       excerpt: formData.value.excerpt,
       content: formData.value.content,
-      tags: formData.value.tags
+      tags: formData.value.tags,
+      status: targetStatus
     }
 
     if (enableSchedule.value && publishDateValue.value !== null) {
-      // 将时间戳转换为 ISO 格式字符串
       const date = new Date(publishDateValue.value)
       submitData.publish_date = date.toISOString().slice(0, 16)
     }
 
     if (isEditMode.value) {
       await blogApi.updatePost(postId.value!, submitData)
-      message.success('文章更新成功')
+      message.success(targetStatus === 'draft' ? '已保存为草稿' : '文章更新成功')
     } else {
       await blogApi.createPost(submitData)
-      message.success('文章发布成功')
+      message.success(targetStatus === 'draft' ? '草稿已保存' : '文章发布成功')
     }
+    localStorage.removeItem(draftStorageKey.value)
+    blogStore.invalidateCache()
     router.push('/admin/posts')
   } catch (e) {
     message.error(isEditMode.value ? '更新失败' : '发布失败')
@@ -410,6 +520,16 @@ watch(() => formData.value.title, () => {
   debouncedCheckTitle()
 })
 
+watch(
+  () => [formData.value.title, formData.value.excerpt, formData.value.content, formData.value.tags],
+  () => {
+    if (!loading.value) {
+      saveLocalDraft()
+    }
+  },
+  { deep: true }
+)
+
 // ========== 生命周期 ==========
 
 // 组件挂载时检查登录状态
@@ -423,7 +543,11 @@ onMounted(async () => {
   if (!authStore.isLoggedIn) {
     redirectToLogin()
   } else {
-    fetchPost()
+    if (window.innerWidth < 900) {
+      editorMode.value = 'edit'
+    }
+    await fetchPost()
+    checkLocalDraft()
   }
 })
 </script>
@@ -438,7 +562,7 @@ onMounted(async () => {
 .admin-container {
   position: relative;
   z-index: 1;
-  max-width: 900px;
+  max-width: 1180px;
   margin: 0 auto;
 }
 
@@ -496,27 +620,80 @@ onMounted(async () => {
   color: #7f8c8d;
 }
 
+.local-draft-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 18px;
+  background: var(--bg-secondary);
+  border: 1.5px dashed var(--accent-color);
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+}
+
+.draft-banner-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.editor-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.autosave-hint {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
 .editor-container {
-  border: 1px solid #e0e0e0;
+  border: 1.5px solid var(--border-subtle);
   border-radius: 8px;
   overflow: hidden;
+  background: var(--card-bg);
 }
 
 .editor-tabs {
   display: flex;
-  gap: 4px;
+  gap: 6px;
   padding: 8px;
-  background: #f8f8f8;
-  border-bottom: 1px solid #e0e0e0;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.editor-body.mode-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.editor-body.mode-split .markdown-preview {
+  border-left: 1px solid var(--border-subtle);
+  min-height: 430px;
+  max-height: 560px;
+}
+
+@media (max-width: 860px) {
+  .split-tab-btn {
+    display: none;
+  }
+
+  .editor-body.mode-split {
+    grid-template-columns: 1fr;
+  }
 }
 
 .markdown-editor {
   :deep(textarea) {
     border: none !important;
     border-radius: 0 !important;
-    font-family: 'Fira Code', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 14px;
-    line-height: 1.6;
+    line-height: 1.65;
     resize: vertical;
   }
 }
@@ -526,7 +703,8 @@ onMounted(async () => {
   min-height: 350px;
   max-height: 500px;
   overflow-y: auto;
-  background: #fff;
+  background: var(--card-bg);
+  color: var(--text-primary);
   line-height: 1.8;
 }
 
@@ -534,7 +712,7 @@ onMounted(async () => {
 .markdown-preview :deep(h2),
 .markdown-preview :deep(h3) {
   margin: 16px 0 8px;
-  color: #2c3e50;
+  color: var(--text-primary);
 }
 
 .markdown-preview :deep(p) {
@@ -542,26 +720,31 @@ onMounted(async () => {
 }
 
 .markdown-preview :deep(pre) {
-  background: #f5f5f5;
+  background: var(--code-bg);
   padding: 12px;
-  border-radius: 4px;
+  border-radius: 6px;
   overflow-x: auto;
 }
 
 .markdown-preview :deep(code) {
-  background: #f5f5f5;
+  background: var(--code-bg);
   padding: 2px 6px;
   border-radius: 3px;
-  font-family: 'Fira Code', 'Consolas', monospace;
+  font-family: var(--font-mono);
   font-size: 0.9em;
+}
+
+.markdown-preview :deep(pre code) {
+  background: none;
+  padding: 0;
 }
 
 .markdown-preview :deep(blockquote) {
   margin: 8px 0;
   padding: 8px 16px;
-  border-left: 4px solid #3498db;
-  background: #f8f8f8;
-  color: #666;
+  border-left: 4px solid var(--accent-color);
+  background: var(--blockquote-bg);
+  color: var(--text-secondary);
 }
 
 .markdown-preview :deep(li) {
@@ -569,11 +752,11 @@ onMounted(async () => {
 }
 
 .markdown-preview :deep(del) {
-  color: #999;
+  color: var(--text-secondary);
 }
 
 .markdown-preview :deep(a) {
-  color: #3498db;
+  color: var(--accent-secondary);
 }
 
 .empty-hint {

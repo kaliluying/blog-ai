@@ -15,16 +15,17 @@
 """
 
 # 标准库导入
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import cast as typing_cast
 
 # 第三方库导入
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_, text, func, cast
+from sqlalchemy import select, or_, text, func, cast, delete
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import defer
 
 # 内部模块导入
-from models import BlogPost, Comment, SiteSettings
+from models import BlogPost, Comment, PostViewIP, SiteSettings
 from schemas import BlogPostCreate, BlogPostUpdate
 from utils.time import utc_now
 
@@ -32,13 +33,28 @@ from utils.time import utc_now
 # ========== 文章相关 CRUD ==========
 
 
+def _filter_posts_by_tag(posts: list[BlogPost], tag: str) -> list[BlogPost]:
+    target = tag.strip().lower()
+    if not target:
+        return posts
+    return [
+        post
+        for post in posts
+        if any(str(t).lower() == target for t in (post.tags or []))
+    ]
+
+
 async def get_posts(
-    db: AsyncSession, skip: int = 0, limit: int = 100, include_scheduled: bool = False
+    db: AsyncSession,
+    skip: int = 0,
+    limit: int = 100,
+    include_scheduled: bool = False,
+    tag: str | None = None,
 ) -> list[BlogPost]:
     """
     获取文章列表
 
-    支持分页查询，按日期降序排序（最新的在前）。
+    支持分页查询，按日期降序排序（最新的在前），可选按标签筛选（大小写不敏感）。
     默认只返回已发布的文章（date <= now）。
 
     Args:
@@ -46,18 +62,24 @@ async def get_posts(
         skip: 跳过的记录数（分页偏移），默认 0
         limit: 返回的最大记录数，默认 100
         include_scheduled: 是否包含定时发布的文章（管理员使用）
+        tag: 可选标签筛选
 
     Returns:
         List[BlogPost]: 文章 ORM 模型列表
     """
     now = utc_now()
 
-    # 构建查询：按日期降序排列，分页
-    query = select(BlogPost)
+    # 构建查询：列表不读取大字段 content，按日期降序排列
+    query = select(BlogPost).options(defer(BlogPost.content))
 
-    # 非管理员模式下，过滤未发布的文章
+    # 非管理员模式下，过滤草稿与定时未发布文章
     if not include_scheduled:
-        query = query.where(BlogPost.date <= now)
+        query = query.where(BlogPost.status == "published", BlogPost.date <= now)
+
+    if tag and tag.strip():
+        result = await db.execute(query.order_by(BlogPost.date.desc()))
+        matched = _filter_posts_by_tag(list(result.scalars().all()), tag)
+        return matched[skip : skip + limit]
 
     result = await db.execute(
         query.order_by(BlogPost.date.desc())  # 降序：最新的在前
@@ -66,6 +88,53 @@ async def get_posts(
     )
     # 获取所有结果
     return list(result.scalars().all())
+
+
+async def get_posts_count(
+    db: AsyncSession, include_scheduled: bool = False, tag: str | None = None
+) -> int:
+    """获取文章总数，可选过滤定时发布文章与标签"""
+    now = utc_now()
+    if tag and tag.strip():
+        query = select(BlogPost.tags)
+        if not include_scheduled:
+            query = query.where(BlogPost.status == "published", BlogPost.date <= now)
+        result = await db.execute(query)
+        target = tag.strip().lower()
+        return sum(
+            1
+            for tags in result.scalars().all()
+            if any(str(t).lower() == target for t in (tags or []))
+        )
+
+    query = select(func.count(BlogPost.id))
+    if not include_scheduled:
+        query = query.where(BlogPost.status == "published", BlogPost.date <= now)
+    result = await db.execute(query)
+    return result.scalar_one_or_none() or 0
+
+
+async def get_all_tags(
+    db: AsyncSession, include_scheduled: bool = False
+) -> list[dict[str, int | str]]:
+    """获取所有文章标签及其文章数（按文章数降序、名称升序）"""
+    now = utc_now()
+    query = select(BlogPost.tags)
+    if not include_scheduled:
+        query = query.where(BlogPost.status == "published", BlogPost.date <= now)
+    result = await db.execute(query)
+
+    counts: dict[str, int] = {}
+    for tags in result.scalars().all():
+        for t in tags or []:
+            tag_name = str(t).strip()
+            if tag_name:
+                counts[tag_name] = counts.get(tag_name, 0) + 1
+
+    return [
+        {"name": name, "count": count}
+        for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
 
 
 async def get_post_by_id(db: AsyncSession, post_id: int) -> BlogPost | None:
@@ -132,6 +201,7 @@ async def create_post(
         content=post.content,
         tags=tags or [],
         date=publish_date,
+        status=post.status,
     )
 
     # 添加到会话并提交
@@ -199,7 +269,7 @@ async def update_post(
 
 async def delete_post(db: AsyncSession, post_id: int) -> bool:
     """
-    删除文章
+    删除文章及其关联评论、阅读去重记录
 
     Args:
         db: 数据库会话
@@ -208,16 +278,99 @@ async def delete_post(db: AsyncSession, post_id: int) -> bool:
     Returns:
         bool: 删除成功返回 True，文章不存在返回 False
     """
-    # 获取要删除的文章
     db_post = await get_post_by_id(db, post_id)
     if not db_post:
         return False
 
-    # 从会话中删除并提交
+    await db.execute(delete(Comment).where(Comment.post_id == post_id))
+    await db.execute(delete(PostViewIP).where(PostViewIP.post_id == post_id))
     await db.delete(db_post)
     await db.commit()
 
     return True
+
+
+async def batch_delete_posts(db: AsyncSession, post_ids: list[int]) -> int:
+    """批量删除文章及其关联评论、阅读去重记录"""
+    if not post_ids:
+        return 0
+    await db.execute(delete(Comment).where(Comment.post_id.in_(post_ids)))
+    await db.execute(delete(PostViewIP).where(PostViewIP.post_id.in_(post_ids)))
+    result = await db.execute(delete(BlogPost).where(BlogPost.id.in_(post_ids)))
+    await db.commit()
+    return getattr(result, "rowcount", 0) or 0
+
+
+async def batch_update_post_tags(
+    db: AsyncSession, post_ids: list[int], tags: list[str], mode: str = "add"
+) -> int:
+    """批量为文章追加或替换标签"""
+    if not post_ids:
+        return 0
+    clean_tags = [t.strip() for t in tags if t and t.strip()]
+    result = await db.execute(select(BlogPost).where(BlogPost.id.in_(post_ids)))
+    posts = list(result.scalars().all())
+    for post in posts:
+        if mode == "replace":
+            post.tags = list(dict.fromkeys(clean_tags))
+        else:
+            existing = list(post.tags or [])
+            post.tags = list(dict.fromkeys(existing + clean_tags))
+    await db.commit()
+    return len(posts)
+
+
+async def get_all_posts_for_export(db: AsyncSession) -> list[BlogPost]:
+    """获取所有文章（含全文、草稿与定时发布）用于导出备份"""
+    result = await db.execute(select(BlogPost).order_by(BlogPost.date.desc()))
+    return list(result.scalars().all())
+
+
+async def get_adjacent_posts(
+    db: AsyncSession, current_post: BlogPost
+) -> dict[str, BlogPost | None]:
+    """获取当前已发布文章的上一篇（更旧）与下一篇（更新）"""
+    now = utc_now()
+    current_date = current_post.date
+    if current_date.tzinfo is None:
+        current_date = current_date.replace(tzinfo=timezone.utc)
+
+    base_filter = (
+        (BlogPost.status == "published")
+        & (BlogPost.date <= now)
+        & (BlogPost.id != current_post.id)
+    )
+
+    prev_result = await db.execute(
+        select(BlogPost)
+        .options(defer(BlogPost.content))
+        .where(
+            base_filter,
+            or_(
+                BlogPost.date < current_date,
+                (BlogPost.date == current_date) & (BlogPost.id < current_post.id),
+            ),
+        )
+        .order_by(BlogPost.date.desc(), BlogPost.id.desc())
+        .limit(1)
+    )
+    next_result = await db.execute(
+        select(BlogPost)
+        .options(defer(BlogPost.content))
+        .where(
+            base_filter,
+            or_(
+                BlogPost.date > current_date,
+                (BlogPost.date == current_date) & (BlogPost.id > current_post.id),
+            ),
+        )
+        .order_by(BlogPost.date.asc(), BlogPost.id.asc())
+        .limit(1)
+    )
+    return {
+        "prev": prev_result.scalar_one_or_none(),
+        "next": next_result.scalar_one_or_none(),
+    }
 
 
 async def search_posts(
@@ -247,17 +400,21 @@ async def search_posts(
 
     # 使用 ILIKE 进行大小写不敏感搜索
     search_pattern = f"%{query}%"
-    sql = select(BlogPost).where(
-        or_(
-            BlogPost.title.ilike(search_pattern),
-            BlogPost.content.ilike(search_pattern),
-            BlogPost.excerpt.ilike(search_pattern),
+    sql = (
+        select(BlogPost)
+        .options(defer(BlogPost.content))
+        .where(
+            or_(
+                BlogPost.title.ilike(search_pattern),
+                BlogPost.content.ilike(search_pattern),
+                BlogPost.excerpt.ilike(search_pattern),
+            )
         )
     )
 
-    # 非管理员模式下，过滤未发布的文章
+    # 非管理员模式下，过滤草稿与定时未发布文章
     if not include_scheduled:
-        sql = sql.where(BlogPost.date <= now)
+        sql = sql.where(BlogPost.status == "published", BlogPost.date <= now)
 
     result = await db.execute(
         sql.order_by(BlogPost.date.desc()).offset(skip).limit(limit)
@@ -301,6 +458,16 @@ async def get_comment_replies(db: AsyncSession, parent_id: int) -> list[Comment]
     return list(result.scalars().all())
 
 
+async def get_all_post_comments(db: AsyncSession, post_id: int) -> list[Comment]:
+    """一次性获取文章下的全部评论（用于内存建树，避免 N+1 查询）"""
+    result = await db.execute(
+        select(Comment)
+        .where(Comment.post_id == post_id)
+        .order_by(Comment.created_at.asc())
+    )
+    return list(result.scalars().all())
+
+
 async def create_comment(
     db: AsyncSession,
     post_id: int,
@@ -319,13 +486,28 @@ async def create_comment(
 
 
 async def delete_comment(db: AsyncSession, comment_id: int) -> bool:
-    """删除评论"""
+    """删除评论及其所有后代回复"""
     db_comment = await db.execute(select(Comment).where(Comment.id == comment_id))
     comment = db_comment.scalar_one_or_none()
     if not comment:
         return False
 
-    await db.delete(comment)
+    # 收集该评论及所有子孙评论 ID
+    all_comments_result = await db.execute(
+        select(Comment.id, Comment.parent_id).where(Comment.post_id == comment.post_id)
+    )
+    children_map: dict[int | None, list[int]] = {}
+    for cid, pid in all_comments_result.all():
+        children_map.setdefault(pid, []).append(cid)
+
+    to_delete: list[int] = []
+    stack = [comment_id]
+    while stack:
+        current = stack.pop()
+        to_delete.append(current)
+        stack.extend(children_map.get(current, []))
+
+    await db.execute(delete(Comment).where(Comment.id.in_(to_delete)))
     await db.commit()
     return True
 
@@ -350,39 +532,46 @@ async def get_archive_posts_by_year_month(
     """
     now = utc_now()
 
-    # 计算该月的起始和结束时间
-    start_date = datetime(year, month, 1)
+    # 计算该月的起始和结束时间（UTC timezone-aware）
+    start_date = datetime(year, month, 1, tzinfo=timezone.utc)
     if month == 12:
-        end_date = datetime(year + 1, 1, 1)
+        end_date = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
     else:
-        end_date = datetime(year, month + 1, 1)
+        end_date = datetime(year, month + 1, 1, tzinfo=timezone.utc)
 
-    sql = select(BlogPost).where(BlogPost.date >= start_date, BlogPost.date < end_date)
+    sql = (
+        select(BlogPost)
+        .options(defer(BlogPost.content))
+        .where(BlogPost.date >= start_date, BlogPost.date < end_date)
+    )
 
-    # 非管理员模式下，过滤未发布的文章
+    # 非管理员模式下，过滤草稿与未发布的文章
     if not include_scheduled:
-        sql = sql.where(BlogPost.date <= now)
+        sql = sql.where(BlogPost.status == "published", BlogPost.date <= now)
 
     result = await db.execute(sql.order_by(BlogPost.date.desc()))
     return list(result.scalars().all())
 
 
-async def get_archive_years(db: AsyncSession) -> list[int]:
+async def get_archive_years(
+    db: AsyncSession, include_scheduled: bool = False
+) -> list[int]:
     """
     获取所有有文章的年份列表
 
     Args:
         db: 数据库会话
+        include_scheduled: 是否包含定时发布的文章
 
     Returns:
         List[int]: 有文章的年份列表（降序）
     """
-    # 使用 SQLAlchemy 的 func.extract 提取年份（替代原生 SQL）
-    result = await db.execute(
-        select(func.extract("YEAR", BlogPost.date).distinct()).order_by(
-            func.extract("YEAR", BlogPost.date).desc()
-        )
-    )
+    now = utc_now()
+    query = select(func.extract("YEAR", BlogPost.date).distinct())
+    if not include_scheduled:
+        query = query.where(BlogPost.status == "published", BlogPost.date <= now)
+
+    result = await db.execute(query.order_by(func.extract("YEAR", BlogPost.date).desc()))
     years = [int(row) for row in result.scalars() if row]
     return years
 
@@ -403,14 +592,18 @@ async def get_archive_by_year(
     """
     now = utc_now()
 
-    start_date = datetime(year, 1, 1)
-    end_date = datetime(year + 1, 1, 1)
+    start_date = datetime(year, 1, 1, tzinfo=timezone.utc)
+    end_date = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
 
-    sql = select(BlogPost).where(BlogPost.date >= start_date, BlogPost.date < end_date)
+    sql = (
+        select(BlogPost)
+        .options(defer(BlogPost.content))
+        .where(BlogPost.date >= start_date, BlogPost.date < end_date)
+    )
 
     # 非管理员模式下，过滤未发布的文章
     if not include_scheduled:
-        sql = sql.where(BlogPost.date <= now)
+        sql = sql.where(BlogPost.status == "published", BlogPost.date <= now)
 
     result = await db.execute(sql.order_by(BlogPost.date.desc()))
     return list(result.scalars().all())
@@ -508,11 +701,15 @@ async def get_popular_posts(
     """
     now = utc_now()
 
-    sql = select(BlogPost).order_by(BlogPost.view_count.desc())
+    sql = (
+        select(BlogPost)
+        .options(defer(BlogPost.content))
+        .order_by(BlogPost.view_count.desc())
+    )
 
-    # 非管理员模式下，过滤未发布的文章
+    # 非管理员模式下，过滤草稿与定时未发布文章
     if not include_scheduled:
-        sql = sql.where(BlogPost.date <= now)
+        sql = sql.where(BlogPost.status == "published", BlogPost.date <= now)
 
     result = await db.execute(sql.limit(limit))
     return list(result.scalars().all())
@@ -544,26 +741,42 @@ async def get_related_posts(
         return []
 
     now = utc_now()
+    target_tags = {str(t).lower() for t in tags[:5]}
 
-    tag_conditions = [cast(BlogPost.tags, JSONB).contains([tag]) for tag in tags[:5]]
-
-    # 构建基础查询
-    query = select(BlogPost).where(BlogPost.id != post_id, or_(*tag_conditions))
-
-    # 非管理员模式下，过滤未发布的文章
+    dialect_name = db.bind.dialect.name if db.bind is not None else ""
+    query = (
+        select(BlogPost)
+        .options(defer(BlogPost.content))
+        .where(BlogPost.id != post_id)
+    )
     if not include_scheduled:
-        query = query.where(BlogPost.date <= now)
+        query = query.where(BlogPost.status == "published", BlogPost.date <= now)
 
-    # 按阅读量降序排列，限制返回数量
-    query = query.order_by(BlogPost.view_count.desc()).limit(limit)
+    if dialect_name == "postgresql":
+        tag_conditions = [cast(BlogPost.tags, JSONB).contains([tag]) for tag in tags[:5]]
+        query = query.where(or_(*tag_conditions)).order_by(BlogPost.view_count.desc())
+        result = await db.execute(query)
+        candidates = list(result.scalars().all())
+    else:
+        result = await db.execute(query.order_by(BlogPost.view_count.desc()))
+        candidates = [
+            p
+            for p in result.scalars().all()
+            if any(str(t).lower() in target_tags for t in (p.tags or []))
+        ]
 
-    result = await db.execute(query)
-    posts = result.scalars().all()
-
-    if not posts:
+    if not candidates:
         return []
 
-    return list(posts)
+    # 按标签重合数降序、阅读量降序排序
+    candidates.sort(
+        key=lambda p: (
+            sum(1 for t in (p.tags or []) if str(t).lower() in target_tags),
+            p.view_count or 0,
+        ),
+        reverse=True,
+    )
+    return candidates[:limit]
 
 
 async def cleanup_expired_view_records(db: AsyncSession, days: int = 30) -> int:
@@ -673,9 +886,11 @@ async def get_dashboard_stats(db: AsyncSession) -> dict[str, int]:
     """
     now = utc_now()
 
-    # 文章总数
+    # 已发布文章总数
     posts_count = await db.execute(
-        select(func.count(BlogPost.id)).where(BlogPost.date <= now)
+        select(func.count(BlogPost.id)).where(
+            BlogPost.status == "published", BlogPost.date <= now
+        )
     )
     total_posts = posts_count.scalar() or 0
 
@@ -689,15 +904,24 @@ async def get_dashboard_stats(db: AsyncSession) -> dict[str, int]:
 
     # 定时发布的文章数
     scheduled_count = await db.execute(
-        select(func.count(BlogPost.id)).where(BlogPost.date > now)
+        select(func.count(BlogPost.id)).where(
+            BlogPost.status == "published", BlogPost.date > now
+        )
     )
     scheduled_posts = scheduled_count.scalar() or 0
+
+    # 草稿文章数
+    draft_count = await db.execute(
+        select(func.count(BlogPost.id)).where(BlogPost.status == "draft")
+    )
+    draft_posts = draft_count.scalar() or 0
 
     return {
         "total_posts": total_posts,
         "total_comments": total_comments,
         "total_views": total_views,
         "scheduled_posts": scheduled_posts,
+        "draft_posts": draft_posts,
     }
 
 
@@ -717,29 +941,31 @@ async def get_monthly_posts_stats(
     now = utc_now()
     result: list[dict[str, int | str]] = []
 
-    for i in range(months):
-        # 计算目标月份
-        target_date = now.replace(day=1) - timedelta(days=i * 30)
-        year = target_date.year
-        month = target_date.month
+    year = now.year
+    month = now.month
 
-        # 计算该月的起始和结束时间
+    for _ in range(months):
         if month == 12:
-            end_date = datetime(year + 1, 1, 1)
+            end_date = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
         else:
-            end_date = datetime(year, month + 1, 1)
+            end_date = datetime(year, month + 1, 1, tzinfo=timezone.utc)
 
-        start_date = datetime(year, month, 1)
+        start_date = datetime(year, month, 1, tzinfo=timezone.utc)
 
-        # 查询该月的文章数
         count_result = await db.execute(
             select(func.count(BlogPost.id)).where(
-                BlogPost.date >= start_date, BlogPost.date < end_date
+                BlogPost.status == "published",
+                BlogPost.date >= start_date,
+                BlogPost.date < end_date,
             )
         )
         count = count_result.scalar() or 0
-
         result.append({"month": f"{year}-{month:02d}", "count": count})
+
+        month -= 1
+        if month == 0:
+            month = 12
+            year -= 1
 
     return list(reversed(result))
 

@@ -14,20 +14,26 @@ Blog AI 后端 API 主入口文件
 """
 
 # 标准库导入
+import io
 import json
 import logging
 import os
+import re
+import zipfile
 from time import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from email.utils import format_datetime
 from ipaddress import ip_address, ip_network, AddressValueError
 from typing import Any, List
+from xml.sax.saxutils import escape as xml_escape
 
 # 第三方库导入
-from fastapi import FastAPI, Depends, HTTPException, status, Request, Query
+from fastapi import FastAPI, Depends, HTTPException, status, Request, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,17 +61,26 @@ from schemas import (
     SettingItem,
     SettingUpdate,
     SettingsResponse,
+    BatchDeleteRequest,
+    BatchTagsRequest,
 )
 
 from crud import (
     get_posts,
+    get_posts_count as crud_get_posts_count,
+    get_all_tags,
     get_post_by_id,
     create_post,
     update_post,
     delete_post,
+    batch_delete_posts,
+    batch_update_post_tags,
+    get_all_posts_for_export,
+    get_adjacent_posts,
     search_posts,
     get_comments_by_post,
     get_comment_replies,
+    get_all_post_comments,
     create_comment,
     delete_comment,
     get_archive_posts_by_year_month,
@@ -111,18 +126,78 @@ class AdminLoginResponse(BaseModel):
     token: str | None = None
 
 
-# ========== 评论频率限制 ==========
+# ========== 滑动窗口频率限制（带过期桶自动清理） ==========
 
-# 评论频率限制配置（默认值）
-DEFAULT_COMMENT_RATE_LIMIT = 5  # 最多评论次数
-DEFAULT_COMMENT_RATE_WINDOW = 60  # 时间窗口（秒）
+DEFAULT_COMMENT_RATE_LIMIT = 5
+DEFAULT_COMMENT_RATE_WINDOW = 60
+LOGIN_FAIL_LIMIT = 10
+LOGIN_FAIL_WINDOW = 900  # 15 分钟
 
-# 记录每个 IP 的评论时间戳
-# 注意：此实现存在以下限制：
-# 1. 数据存储在内存中，服务器重启后会丢失
-# 2. 多实例部署时无法共享状态
-# 3. 生产环境建议使用 Redis 或其他持久化存储方案
-comment_rate_tracker: dict[str, list[float]] = {}
+
+class SlidingWindowRateLimiter:
+    """带过期条目自动淘汰的滑动窗口限流器，防止长期运行内存泄漏"""
+
+    def __init__(self, max_keys: int = 5000) -> None:
+        self._buckets: dict[str, list[float]] = {}
+        self._max_keys = max_keys
+        self._ops = 0
+
+    def _prune(self, key: str, now: float, window: int) -> list[float]:
+        timestamps = [t for t in self._buckets.get(key, []) if now - t < window]
+        if timestamps:
+            self._buckets[key] = timestamps
+        else:
+            self._buckets.pop(key, None)
+        return timestamps
+
+    def _maybe_sweep(self, now: float, window: int) -> None:
+        self._ops += 1
+        if self._ops < 100 and len(self._buckets) < self._max_keys:
+            return
+        self._ops = 0
+        for k in list(self._buckets.keys()):
+            self._prune(k, now, window)
+        while len(self._buckets) >= self._max_keys:
+            oldest_key = next(iter(self._buckets))
+            self._buckets.pop(oldest_key, None)
+
+    def allow(self, key: str, limit: int, window: int) -> bool:
+        now = time()
+        self._maybe_sweep(now, window)
+        timestamps = self._prune(key, now, window)
+        if len(timestamps) >= limit:
+            return False
+        timestamps.append(now)
+        self._buckets[key] = timestamps
+        return True
+
+    def is_blocked(self, key: str, limit: int, window: int) -> bool:
+        now = time()
+        timestamps = self._prune(key, now, window)
+        return len(timestamps) >= limit
+
+    def record(self, key: str, window: int) -> None:
+        now = time()
+        self._maybe_sweep(now, window)
+        timestamps = self._prune(key, now, window)
+        timestamps.append(now)
+        self._buckets[key] = timestamps
+
+    def reset(self, key: str) -> None:
+        self._buckets.pop(key, None)
+
+    def clear(self) -> None:
+        self._buckets.clear()
+
+
+comment_limiter = SlidingWindowRateLimiter()
+login_limiter = SlidingWindowRateLimiter()
+
+
+def clear_rate_limiters() -> None:
+    """供测试清理限流状态"""
+    comment_limiter.clear()
+    login_limiter.clear()
 
 # 可信代理 IP 列表（从环境变量读取，多个用逗号分隔）
 # 仅当请求来自这些 IP 时，才信任 X-Forwarded-For 头
@@ -203,31 +278,8 @@ async def get_comment_rate_config(db: AsyncSession) -> tuple[int, int]:
 
 
 def check_comment_rate_limit(client_ip: str, rate_limit: int, rate_window: int) -> bool:
-    """
-    检查评论频率限制
-
-    Args:
-        client_ip: 客户端 IP
-
-    Returns:
-        bool: True 表示可以评论，False 表示超出限制
-    """
-    now = time()
-
-    # 初始化或获取该 IP 的时间戳列表
-    if client_ip not in comment_rate_tracker:
-        comment_rate_tracker[client_ip] = []
-
-    # 清理过期的时间戳（保留窗口内的）
-    comment_rate_tracker[client_ip] = [
-        t for t in comment_rate_tracker[client_ip] if now - t < rate_window
-    ]
-    # 检查是否超出限制
-    if len(comment_rate_tracker[client_ip]) >= rate_limit:
-        return False
-    # 记录本次请求
-    comment_rate_tracker[client_ip].append(now)
-    return True
+    """检查评论频率限制"""
+    return comment_limiter.allow(client_ip, rate_limit, rate_window)
 
 
 @asynccontextmanager
@@ -283,6 +335,25 @@ async def get_current_admin(request: Request) -> bool:
     return True
 
 
+def is_admin_request(request: Request) -> bool:
+    """检查请求是否携带有效的管理员 JWT 令牌（不抛出异常）"""
+    auth_header = request.headers.get("Authorization")
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return False
+    token = auth_header.replace("Bearer ", "", 1)
+    return verify_admin_token(token)
+
+
+def is_post_scheduled(post: BlogPost) -> bool:
+    """判断文章是否未公开（处于草稿状态或定时未到发布时间）"""
+    if getattr(post, "status", "published") != "published":
+        return True
+    post_date = post.date
+    if post_date.tzinfo is None:
+        post_date = post_date.replace(tzinfo=timezone.utc)
+    return post_date > utc_now()
+
+
 async def verify_include_scheduled_access(
     request: Request, include_scheduled: bool
 ) -> None:
@@ -308,6 +379,8 @@ CORS_ORIGINS = os.getenv(
     "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
 ).split(",")
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -327,28 +400,28 @@ app.add_middleware(
 
 
 @app.post("/api/admin/login", response_model=AdminLoginResponse)
-async def admin_login(request_body: AdminLoginRequest):
+async def admin_login(request_body: AdminLoginRequest, request: Request):
     """
-    管理员登录
-
-    验证密码后返回 JWT token。
-
-    Request Body:
-        password: 管理员密码（明文），与环境变量 ADMIN_PASSWORD_HASH 中的哈希值比对
-
-    Returns:
-        AdminLoginResponse: 登录结果及 token
+    管理员登录（带 IP 失败次数防爆破保护）
     """
+    client_ip = get_client_ip(request)
+    if login_limiter.is_blocked(client_ip, LOGIN_FAIL_LIMIT, LOGIN_FAIL_WINDOW):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="登录尝试过于频繁，请 15 分钟后再试",
+        )
+
     password = request_body.password
 
     if not password:
         return AdminLoginResponse(success=False, message="请输入密码", token=None)
 
-    # 验证密码并返回 JWT token
     if verify_admin_password(password):
+        login_limiter.reset(client_ip)
         token = create_admin_token()
         return AdminLoginResponse(success=True, message="登录成功", token=token)
     else:
+        login_limiter.record(client_ip, LOGIN_FAIL_WINDOW)
         return AdminLoginResponse(success=False, message="密码错误", token=None)
 
 
@@ -393,6 +466,31 @@ def parse_post_tags(post: BlogPost) -> List[str]:
     return tags if isinstance(tags, list) else []
 
 
+# ========== 公开读接口轻量内存缓存 ==========
+
+PUBLIC_CACHE_TTL = 30.0
+_public_cache: dict[str, tuple[float, Any]] = {}
+
+
+def get_cached(key: str) -> Any | None:
+    entry = _public_cache.get(key)
+    if not entry:
+        return None
+    expires_at, value = entry
+    if time() > expires_at:
+        _public_cache.pop(key, None)
+        return None
+    return value
+
+
+def set_cached(key: str, value: Any, ttl: float = PUBLIC_CACHE_TTL) -> None:
+    _public_cache[key] = (time() + ttl, value)
+
+
+def invalidate_public_cache() -> None:
+    _public_cache.clear()
+
+
 def post_to_dict(post: BlogPost) -> dict[str, Any]:
     """将 BlogPost ORM 模型转换为完整字典"""
     now = utc_now()
@@ -410,7 +508,28 @@ def post_to_dict(post: BlogPost) -> dict[str, Any]:
         "updated_at": post.updated_at,
         "tags": parse_post_tags(post),
         "view_count": post.view_count,
+        "status": getattr(post, "status", "published"),
         "is_scheduled": post_date > now,  # 是否定时发布（未来时间）
+    }
+
+
+def post_to_summary_dict(post: BlogPost) -> dict[str, Any]:
+    """将 BlogPost ORM 模型转换为列表摘要字典（不传输大字段 content）"""
+    now = utc_now()
+    post_date = post.date
+    if post_date.tzinfo is None:
+        post_date = post_date.replace(tzinfo=timezone.utc)
+    return {
+        "id": post.id,
+        "title": post.title,
+        "excerpt": post.excerpt,
+        "date": post.date,
+        "created_at": post.created_at,
+        "updated_at": post.updated_at,
+        "tags": parse_post_tags(post),
+        "view_count": post.view_count,
+        "status": getattr(post, "status", "published"),
+        "is_scheduled": post_date > now,
     }
 
 
@@ -423,6 +542,7 @@ def post_to_list_item(post: BlogPost) -> BlogPostListItem:
         date=post.date,
         tags=parse_post_tags(post),
         view_count=post.view_count,
+        status=getattr(post, "status", "published"),
     )
 
 
@@ -506,7 +626,7 @@ async def search_articles(
     posts = await search_posts(
         db, query=q, skip=skip, limit=limit, include_scheduled=include_scheduled
     )
-    return [post_to_dict(p) for p in posts]
+    return [post_to_summary_dict(p) for p in posts]
 
 
 # ========== 评论路由 ==========
@@ -518,11 +638,12 @@ MAX_REPLY_DEPTH = 3
 @app.get("/api/posts/{post_id}/comments")
 async def get_comments(
     post_id: int,
+    request: Request,
     sort: str = Query(default="newest", pattern="^(newest|oldest)$"),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    获取文章的评论列表
+    获取文章的评论列表（单次查询并在内存中构建回复树）
 
     Path Parameters:
         post_id: 文章 ID
@@ -533,32 +654,35 @@ async def get_comments(
     Returns:
         List[dict]: 评论列表（包含嵌套回复）
     """
+    post = await get_post_by_id(db, post_id)
+    if post is None or (is_post_scheduled(post) and not is_admin_request(request)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
 
-    async def get_replies_recursive(
-        parent_id: int, depth: int = 0
-    ) -> list[dict[str, Any]]:
-        """递归获取所有层级的回复（带深度限制）"""
+    all_comments = await get_all_post_comments(db, post_id)
+
+    children_map: dict[int | None, list[Comment]] = defaultdict(list)
+    for comment in all_comments:
+        children_map[comment.parent_id].append(comment)
+
+    def build_tree(parent_id: int, depth: int = 0) -> list[dict[str, Any]]:
         if depth >= MAX_REPLY_DEPTH:
             return []
-        replies = await get_comment_replies(db, parent_id)
+        replies = children_map.get(parent_id, [])
         reply_list = []
         for reply in replies:
             reply_dict = comment_to_dict(reply, reply.nickname)
-            # 递归获取子回复，传递深度参数
-            reply_dict["replies"] = await get_replies_recursive(reply.id, depth + 1)
+            reply_dict["replies"] = build_tree(reply.id, depth + 1)
             reply_list.append(reply_dict)
         return reply_list
 
-    # 获取顶级评论
-    comments = await get_comments_by_post(db, post_id, sort)
+    top_level = list(children_map.get(None, []))
+    if sort == "newest":
+        top_level.sort(key=lambda c: c.created_at, reverse=True)
 
     result = []
-    for comment in comments:
-        # 获取回复（递归获取所有层级）
-        reply_list = await get_replies_recursive(comment.id)
-
+    for comment in top_level:
         comment_dict = comment_to_dict(comment, comment.nickname)
-        comment_dict["replies"] = reply_list
+        comment_dict["replies"] = build_tree(comment.id)
         result.append(comment_dict)
 
     return result
@@ -586,6 +710,14 @@ async def create_comment_route(
 
     无需登录，任何人都可以发表评论
     """
+    # 检查全局评论开关
+    comment_enabled = await get_setting(db, "comment_enabled")
+    if comment_enabled is not None and comment_enabled.lower() == "false":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="站点评论功能已关闭",
+        )
+
     # 安全获取客户端 IP
     client_ip = get_client_ip(request)
 
@@ -597,19 +729,24 @@ async def create_comment_route(
             detail="评论过于频繁，请稍后再试",
         )
 
-    # 验证文章是否存在
+    # 验证文章是否存在且已发布（管理员除外）
     post = await get_post_by_id(db, comment_data.post_id)
-    if not post:
+    if not post or (is_post_scheduled(post) and not is_admin_request(request)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
 
-    # 验证父评论是否存在（如果提供了 parent_id）
-    if comment_data.parent_id:
+    # 验证父评论是否存在且属于当前文章（如果提供了 parent_id）
+    if comment_data.parent_id is not None:
         parent_result = await db.execute(
-            select(Comment.id).where(Comment.id == comment_data.parent_id)
+            select(Comment).where(Comment.id == comment_data.parent_id)
         )
-        if not parent_result.scalar_one_or_none():
+        parent_comment = parent_result.scalar_one_or_none()
+        if not parent_comment:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="父评论不存在"
+            )
+        if parent_comment.post_id != comment_data.post_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="父评论不属于当前文章"
             )
 
     comment = await create_comment(
@@ -630,7 +767,7 @@ async def delete_comment_route(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    删除评论（仅管理员可操作）
+    删除评论（仅管理员可操作，会级联删除所有子回复）
 
     Path Parameters:
         comment_id: 评论 ID
@@ -642,95 +779,123 @@ async def delete_comment_route(
     """
     await get_current_admin(request)
 
-    # 获取评论
-    result = await db.execute(select(Comment).where(Comment.id == comment_id))
-    comment = result.scalar_one_or_none()
-
-    if not comment:
+    deleted = await delete_comment(db, comment_id)
+    if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="评论不存在")
-
-    await db.delete(comment)
-    await db.commit()
 
 
 # ========== 文章路由 ==========
 
 
+@app.get("/api/tags")
+async def list_tags(response: Response, db: AsyncSession = Depends(get_db)):
+    """获取所有已发布文章的标签及文章数"""
+    response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=60"
+    cached = get_cached("tags")
+    if cached is not None:
+        return cached
+    tags = await get_all_tags(db)
+    set_cached("tags", tags)
+    return tags
+
+
 @app.get("/api/posts/count")
-async def get_posts_count(db: AsyncSession = Depends(get_db)):
+async def get_posts_count(
+    request: Request,
+    response: Response,
+    include_scheduled: bool = False,
+    tag: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
     """
-    获取已发布文章总数
+    获取文章总数（支持按标签筛选）
 
     Returns:
         dict: 文章总数
     """
-    now = utc_now()
+    await verify_include_scheduled_access(request, include_scheduled)
+    if not include_scheduled:
+        response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=60"
+        cache_key = f"posts_count:{tag or ''}"
+        cached = get_cached(cache_key)
+        if cached is not None:
+            return cached
 
-    result = await db.execute(
-        select(func.count(BlogPost.id)).where(BlogPost.date <= now)
+    count = await crud_get_posts_count(
+        db, include_scheduled=include_scheduled, tag=tag
     )
-    count = result.scalar_one_or_none() or 0
-
-    return {"count": count}
+    payload = {"count": count}
+    if not include_scheduled:
+        set_cached(f"posts_count:{tag or ''}", payload)
+    return payload
 
 
 @app.get("/api/posts")
 async def list_posts(
     request: Request,
+    response: Response,
     skip: int = 0,
     limit: int = 100,
     include_scheduled: bool = False,
+    tag: str | None = None,
     db: AsyncSession = Depends(get_db),
 ):
     """
-    获取文章列表
-
-    Query Parameters:
-        skip: 跳过的记录数（分页偏移），默认 0
-        limit: 返回的最大记录数，默认 100
-        include_scheduled: 是否包含定时发布的文章（仅管理员可用）
-
-    Returns:
-        List[dict]: 文章列表，每篇文章包含基本信息
+    获取文章列表（列表不返回全文 content 以提升传输速度）
     """
     await verify_include_scheduled_access(request, include_scheduled)
+    if not include_scheduled:
+        response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=60"
+        cache_key = f"posts:{skip}:{limit}:{tag or ''}"
+        cached = get_cached(cache_key)
+        if cached is not None:
+            return cached
 
     posts = await get_posts(
-        db, skip=skip, limit=limit, include_scheduled=include_scheduled
+        db, skip=skip, limit=limit, include_scheduled=include_scheduled, tag=tag
     )
-    # 将 ORM 模型列表转换为字典列表
-    return [post_to_dict(p) for p in posts]
+    payload = [post_to_summary_dict(p) for p in posts]
+    if not include_scheduled:
+        set_cached(f"posts:{skip}:{limit}:{tag or ''}", payload)
+    return payload
 
 
 @app.get("/api/posts/popular")
 async def get_popular_posts_route(
     request: Request,
+    response: Response,
     limit: int = 5,
     include_scheduled: bool = False,
     db: AsyncSession = Depends(get_db),
 ):
     """
     获取热门文章排行
-
-    Query Parameters:
-        limit: 返回数量限制，默认 5
-        include_scheduled: 是否包含定时发布的文章
-
-    Returns:
-        List[dict]: 热门文章列表
     """
     await verify_include_scheduled_access(request, include_scheduled)
+    if not include_scheduled:
+        response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=60"
+        cache_key = f"popular:{limit}"
+        cached = get_cached(cache_key)
+        if cached is not None:
+            return cached
 
     posts = await get_popular_posts(
         db, limit=limit, include_scheduled=include_scheduled
     )
-    return [post_to_list_item(p) for p in posts]
+    payload = [post_to_list_item(p) for p in posts]
+    if not include_scheduled:
+        set_cached(f"popular:{limit}", payload)
+    return payload
 
 
 @app.get("/api/posts/{post_id}")
-async def get_post(post_id: int, db: AsyncSession = Depends(get_db)):
+async def get_post(
+    post_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     """
-    获取单篇文章详情
+    获取单篇文章详情（未到发布时间的定时文章仅管理员可见）
 
     Path Parameters:
         post_id: 文章 ID
@@ -742,9 +907,30 @@ async def get_post(post_id: int, db: AsyncSession = Depends(get_db)):
         HTTPException: 404 - 文章不存在
     """
     post = await get_post_by_id(db, post_id)
-    if post is None:
+    if post is None or (is_post_scheduled(post) and not is_admin_request(request)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
     return post_to_dict(post)
+
+
+@app.get("/api/posts/{post_id}/adjacent")
+async def get_adjacent_posts_route(
+    post_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """获取当前文章的上一篇与下一篇导航"""
+    post = await get_post_by_id(db, post_id)
+    if post is None or (is_post_scheduled(post) and not is_admin_request(request)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
+
+    adj = await get_adjacent_posts(db, post)
+
+    def _brief(item: BlogPost | None) -> dict[str, Any] | None:
+        if not item:
+            return None
+        return {"id": item.id, "title": item.title, "date": item.date}
+
+    return {"prev": _brief(adj["prev"]), "next": _brief(adj["next"])}
 
 
 @app.get("/api/posts/{post_id}/related")
@@ -758,7 +944,7 @@ async def get_related_posts_route(
     """获取相关文章推荐"""
     try:
         post = await get_post_by_id(db, post_id)
-        if post is None:
+        if post is None or (is_post_scheduled(post) and not is_admin_request(request)):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在"
             )
@@ -809,16 +995,26 @@ async def record_post_view_route(
     Returns:
         dict: 是否成功计数及当前阅读量
     """
-    # 验证文章是否存在
+    # 验证文章是否存在且已发布（管理员除外）
     post = await get_post_by_id(db, post_id)
-    if post is None:
+    if post is None or (is_post_scheduled(post) and not is_admin_request(request)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
+
+    # 检查全局评论开关
+    comment_enabled = await get_setting(db, "comment_enabled")
+    if comment_enabled is not None and comment_enabled.lower() == "false":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="站点评论功能已关闭",
+        )
 
     # 安全获取客户端 IP
     client_ip = get_client_ip(request)
 
     # 记录浏览
     counted = await record_post_view(db, post_id, client_ip)
+    if counted:
+        invalidate_public_cache()
 
     # 返回当前阅读量
     current_count = await get_post_view_count(db, post_id)
@@ -887,6 +1083,7 @@ async def create_new_post(
     await get_current_admin(request)
 
     created_post = await create_post(db, post, tags=post.tags)
+    invalidate_public_cache()
     return post_to_dict(created_post)
 
 
@@ -933,6 +1130,7 @@ async def update_existing_post(
     post = await update_post(db, post_id, BlogPostUpdate(**update_data), tags=tags)
     if post is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
+    invalidate_public_cache()
     return post_to_dict(post)
 
 
@@ -961,6 +1159,71 @@ async def delete_existing_post(
     success = await delete_post(db, post_id)
     if not success:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
+    invalidate_public_cache()
+
+
+@app.post("/api/admin/posts/batch-delete")
+async def batch_delete_posts_route(
+    payload: BatchDeleteRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """批量删除文章（仅管理员）"""
+    await get_current_admin(request)
+    deleted_count = await batch_delete_posts(db, payload.ids)
+    invalidate_public_cache()
+    return {"deleted": deleted_count}
+
+
+@app.post("/api/admin/posts/batch-tags")
+async def batch_tags_posts_route(
+    payload: BatchTagsRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """批量更新文章标签（仅管理员）"""
+    await get_current_admin(request)
+    updated_count = await batch_update_post_tags(
+        db, payload.ids, payload.tags, mode=payload.mode
+    )
+    invalidate_public_cache()
+    return {"updated": updated_count}
+
+
+@app.get("/api/admin/export")
+async def export_posts_markdown_zip(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """导出全部文章为含 Frontmatter 的 Markdown ZIP 压缩包（仅管理员）"""
+    await get_current_admin(request)
+    posts = await get_all_posts_for_export(db)
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for post in posts:
+            safe_slug = re.sub(r'[\\/:*?"<>|\s]+', "-", post.title).strip("-") or f"post-{post.id}"
+            filename = f"{post.id}-{safe_slug[:60]}.md"
+            tags_yaml = json.dumps(parse_post_tags(post), ensure_ascii=False)
+            date_iso = post.date.isoformat() if post.date else ""
+            frontmatter = (
+                f"---\n"
+                f"id: {post.id}\n"
+                f"title: {json.dumps(post.title, ensure_ascii=False)}\n"
+                f"excerpt: {json.dumps(post.excerpt, ensure_ascii=False)}\n"
+                f"tags: {tags_yaml}\n"
+                f"status: {getattr(post, 'status', 'published')}\n"
+                f"date: {date_iso}\n"
+                f"---\n\n"
+            )
+            zf.writestr(filename, frontmatter + (post.content or ""))
+
+    buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="blog-posts-backup.zip"'},
+    )
 
 
 # ========== 归档路由 ==========
@@ -985,7 +1248,7 @@ async def get_archive_list(
     """
     await verify_include_scheduled_access(request, include_scheduled)
 
-    years = await get_archive_years(db)
+    years = await get_archive_years(db, include_scheduled=include_scheduled)
     result = []
 
     for year in years:
@@ -1128,10 +1391,12 @@ async def get_admin_comments(
 
     # 优化：一次性查询所有需要的文章，避免 N+1 查询问题
     post_ids = list(set(comment.post_id for comment in comments))
-    posts_result = await db.execute(
-        select(BlogPost.id, BlogPost.title).where(BlogPost.id.in_(post_ids))
-    )
-    posts_map = {post_id: title for post_id, title in posts_result.all()}
+    posts_map: dict[int, str] = {}
+    if post_ids:
+        posts_result = await db.execute(
+            select(BlogPost.id, BlogPost.title).where(BlogPost.id.in_(post_ids))
+        )
+        posts_map = {pid: title for pid, title in posts_result.all()}
 
     # 构建结果
     result = []
@@ -1160,12 +1425,49 @@ ALLOWED_SETTINGS_KEYS = {
     "comment_rate_window",
     "jwt_expire_minutes",
     "site_title",
+    "site_subtitle",
     "site_description",
     "site_keywords",
+    "site_notice",
+    "author_name",
+    "author_bio",
+    "github_url",
+    "author_email",
     "comment_enabled",
     "posts_per_page",
     "analytics_id",
 }
+
+PUBLIC_SETTINGS_DEFAULTS: dict[str, str] = {
+    "site_title": "手绘博客",
+    "site_subtitle": "记录想法，分享技术，热爱生活",
+    "site_description": "记录想法，分享技术，热爱生活",
+    "site_notice": "欢迎来到我的手绘博客！这里记录了我的学习笔记和生活感悟。如果有任何问题，欢迎留言交流。",
+    "author_name": "博主大大",
+    "author_bio": "热爱编程，专注于AI全栈开发",
+    "github_url": "https://github.com/kaliluying",
+    "author_email": "kaliluying@gmail.com",
+    "comment_enabled": "true",
+    "posts_per_page": "10",
+}
+
+
+@app.get("/api/settings/public")
+async def get_public_settings(response: Response, db: AsyncSession = Depends(get_db)):
+    """获取前台公开站点配置（带缓存）"""
+    response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=60"
+    cached = get_cached("public_settings")
+    if cached is not None:
+        return cached
+
+    settings_list = await get_all_settings(db)
+    db_map = {s.key: s.value for s in settings_list}
+    payload = {
+        key: db_map.get(key, default_val)
+        for key, default_val in PUBLIC_SETTINGS_DEFAULTS.items()
+    }
+    set_cached("public_settings", payload)
+    return payload
 
 
 @app.get("/api/admin/settings", response_model=SettingsResponse)
@@ -1223,6 +1525,7 @@ async def update_setting(
         value=setting_data.value,
         description=setting_data.description,
     )
+    invalidate_public_cache()
     return SettingItem(
         key=setting.key, value=setting.value, description=setting.description
     )
@@ -1250,7 +1553,11 @@ async def get_sitemap_xml(db: AsyncSession = Depends(get_db)):
     from models import BlogPost
     from sqlalchemy import select
 
-    query = select(BlogPost.id, BlogPost.date, BlogPost.updated_at)
+    now = utc_now()
+    query = (
+        select(BlogPost.id, BlogPost.date, BlogPost.updated_at)
+        .where(BlogPost.status == "published", BlogPost.date <= now)
+    )
     result = await db.execute(query.order_by(BlogPost.date.desc()))
     posts = result.all()
 
@@ -1281,6 +1588,51 @@ async def get_sitemap_xml(db: AsyncSession = Depends(get_db)):
 
     xml_content += '</urlset>'
     return xml_content
+
+
+@app.get("/rss.xml")
+async def get_rss_xml(response: Response, db: AsyncSession = Depends(get_db)):
+    """生成 RSS 2.0 订阅源（最近 20 篇已发布文章）"""
+    response.headers["Cache-Control"] = "public, max-age=60"
+    now = utc_now()
+    site_url = os.getenv("SITE_URL", "https://blog.gmlblog.top").rstrip("/")
+
+    settings_list = await get_all_settings(db)
+    settings_map = {s.key: s.value for s in settings_list}
+    site_title = xml_escape(settings_map.get("site_title", PUBLIC_SETTINGS_DEFAULTS["site_title"]))
+    site_desc = xml_escape(settings_map.get("site_description", PUBLIC_SETTINGS_DEFAULTS["site_description"]))
+
+    posts = await get_posts(db, skip=0, limit=20, include_scheduled=False)
+
+    items_xml = []
+    for post in posts:
+        link = f"{site_url}/article/{post.id}"
+        pub_dt = post.date if post.date else now
+        if pub_dt.tzinfo is None:
+            pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        pub_rfc = format_datetime(pub_dt)
+        items_xml.append(
+            f"    <item>\n"
+            f"      <title>{xml_escape(post.title)}</title>\n"
+            f"      <link>{link}</link>\n"
+            f"      <guid>{link}</guid>\n"
+            f"      <pubDate>{pub_rfc}</pubDate>\n"
+            f"      <description>{xml_escape(post.excerpt)}</description>\n"
+            f"    </item>"
+        )
+
+    rss_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<rss version="2.0">\n'
+        '  <channel>\n'
+        f'    <title>{site_title}</title>\n'
+        f'    <link>{site_url}/</link>\n'
+        f'    <description>{site_desc}</description>\n'
+        '    <language>zh-CN</language>\n'
+        + ("\n".join(items_xml) + "\n" if items_xml else "")
+        + "  </channel>\n</rss>"
+    )
+    return Response(content=rss_xml, media_type="application/rss+xml; charset=utf-8")
 
 
 # ========== 应用启动入口 ==========

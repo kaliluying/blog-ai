@@ -1,13 +1,8 @@
 /**
  * Blog Store - 博客文章状态管理
  *
- * 本模块使用 Pinia 管理博客文章的全局状态，
- * 提供文章数据的获取、缓存和查询功能。
- *
- * 状态包含：
- * - posts: 文章列表
- * - loading: 加载状态
- * - error: 错误信息
+ * 使用 Pinia 管理文章列表、热门文章、标签与详情缓存，
+ * 避免重复网络请求并在鼠标悬停时支持预加载。
  */
 
 import { defineStore } from 'pinia'
@@ -15,57 +10,26 @@ import { ref } from 'vue'
 import { blogApi, viewApi } from '@/api'
 import type { BlogPost, ViewCountResponse } from '@/types'
 
-/**
- * 创建博客 Store
- * 使用 Vue 3 Composition API 风格（setup 语法）
- */
+const LIST_CACHE_TTL_MS = 30_000
+const DETAIL_CACHE_TTL_MS = 60_000
+
 export const useBlogStore = defineStore('blog', () => {
-  // ========== 状态定义 ==========
-
-  /**
-   * 文章列表
-   * 存储从后端获取的所有文章数据
-   */
   const posts = ref<BlogPost[]>([])
-
-  /**
-   * 加载状态
-   * 用于控制页面上的加载指示器显示
-   */
   const loading = ref(false)
-
-  /**
-   * 错误信息
-   * 当请求失败时存储错误描述
-   */
   const error = ref<string | null>(null)
-
-  /**
-   * 原始错误对象
-   * 当请求失败时存储原始错误，用于调试和详细错误处理
-   */
   const originalError = ref<Error | null>(null)
-
-  /**
-   * 热门文章列表
-   * 存储阅读量最高的文章
-   */
   const popularPosts = ref<BlogPost[]>([])
-
-  /**
-   * 文章总数
-   */
+  const tags = ref<Array<{ name: string; count: number }>>([])
   const totalCount = ref(0)
-
-  /**
-   * 当前页码
-   */
   const currentPage = ref(1)
-
-  /**
-   * 每页数量
-   */
   const pageSize = ref(10)
+
+  // 客户端内存缓存
+  const pageCache = new Map<string, { posts: BlogPost[]; total: number; ts: number }>()
+  const postDetailCache = new Map<number, { post: BlogPost; ts: number }>()
+  const inflightPostRequests = new Map<number, Promise<BlogPost>>()
+  let popularFetchedAt = 0
+  let tagsFetchedAt = 0
 
   const normalizePosts = (value: unknown): BlogPost[] => {
     if (Array.isArray(value)) {
@@ -73,7 +37,7 @@ export const useBlogStore = defineStore('blog', () => {
     }
 
     if (value && typeof value === 'object') {
-      const candidate = (value as { items?: unknown; posts?: unknown })
+      const candidate = value as { items?: unknown; posts?: unknown }
       if (Array.isArray(candidate.items)) {
         return candidate.items as BlogPost[]
       }
@@ -85,47 +49,43 @@ export const useBlogStore = defineStore('blog', () => {
     return []
   }
 
-  // ========== 辅助函数 ==========
-
-  /**
-   * 设置加载状态
-   */
   const setLoading = (isLoading: boolean) => {
     loading.value = isLoading
   }
 
-  /**
-   * 设置错误状态
-   */
   const setError = (err: string, original?: Error) => {
     error.value = err
-    originalError.value = original instanceof Error ? original : original ? new Error(String(original)) : null
+    originalError.value =
+      original instanceof Error ? original : original ? new Error(String(original)) : null
     console.error(original)
   }
 
-  /**
-   * 重置错误状态
-   */
   const resetError = () => {
     error.value = null
     originalError.value = null
   }
 
-  // ========== 方法定义 ==========
+  const invalidateCache = () => {
+    pageCache.clear()
+    postDetailCache.clear()
+    popularFetchedAt = 0
+    tagsFetchedAt = 0
+  }
 
-  /**
-   * 获取所有文章
-   *
-   * 从后端 API 获取文章列表，更新 posts 状态。
-   * 包含完整的错误处理。
-   */
-  const fetchPosts = async (page: number = 1, size: number = 10) => {
-    setLoading(true)
+  const fetchPosts = async (page: number = 1, size: number = 10, force: boolean = false) => {
     resetError()
-
     currentPage.value = page
     pageSize.value = size
 
+    const cacheKey = `${page}:${size}`
+    const cached = pageCache.get(cacheKey)
+    if (!force && cached && Date.now() - cached.ts < LIST_CACHE_TTL_MS) {
+      posts.value = cached.posts
+      totalCount.value = cached.total
+      return
+    }
+
+    setLoading(true)
     const skip = (page - 1) * size
 
     try {
@@ -133,8 +93,11 @@ export const useBlogStore = defineStore('blog', () => {
         blogApi.getPosts(skip, size),
         blogApi.getPostCount(),
       ])
-      posts.value = normalizePosts(postsData)
-      totalCount.value = typeof countData === 'number' ? countData : 0
+      const normalized = normalizePosts(postsData)
+      const count = typeof countData === 'number' ? countData : 0
+      posts.value = normalized
+      totalCount.value = count
+      pageCache.set(cacheKey, { posts: normalized, total: count, ts: Date.now() })
     } catch (e) {
       setError('获取文章列表失败', e instanceof Error ? e : new Error(String(e)))
     } finally {
@@ -142,9 +105,6 @@ export const useBlogStore = defineStore('blog', () => {
     }
   }
 
-  /**
-   * 获取所有文章（不分页）
-   */
   const fetchAllPosts = async (includeScheduled: boolean = false) => {
     setLoading(true)
     resetError()
@@ -158,46 +118,62 @@ export const useBlogStore = defineStore('blog', () => {
     }
   }
 
-  /**
-   * 获取所有文章（包括定时发布的）
-   * 供管理员使用
-   */
   const fetchAdminPosts = async () => {
     await fetchAllPosts(true)
   }
 
-  /**
-   * 根据 ID 查找文章（从缓存中）
-   *
-   * @param id 文章 ID
-   * @returns 找到的文章或 undefined
-   */
   const getPostById = (id: number) => {
     return posts.value.find((post: BlogPost) => post.id === id)
   }
 
-  /**
-   * 获取单篇文章
-   *
-   * 如果文章已在缓存中，直接返回；
-   * 否则从后端获取，并更新缓存。
-   *
-   * @param id 文章 ID
-   * @returns 文章数据或 null（获取失败时）
-   */
-  const fetchPostById = async (id: number): Promise<BlogPost | null> => {
+  const getCachedPost = (id: number): BlogPost | null => {
+    const cached = postDetailCache.get(id)
+    if (cached && cached.post.content && Date.now() - cached.ts < DETAIL_CACHE_TTL_MS) {
+      return cached.post
+    }
+    return null
+  }
+
+  const loadPostDetail = async (id: number, force: boolean = false): Promise<BlogPost> => {
+    if (!force) {
+      const cached = getCachedPost(id)
+      if (cached) return cached
+    }
+
+    const existing = inflightPostRequests.get(id)
+    if (existing) return existing
+
+    const req = blogApi
+      .getPost(id)
+      .then((post) => {
+        postDetailCache.set(id, { post, ts: Date.now() })
+        return post
+      })
+      .finally(() => {
+        inflightPostRequests.delete(id)
+      })
+
+    inflightPostRequests.set(id, req)
+    return req
+  }
+
+  const prefetchPost = (id: number) => {
+    if (getCachedPost(id) || inflightPostRequests.has(id)) return
+    void loadPostDetail(id).catch(() => {})
+  }
+
+  const fetchPostById = async (id: number, force: boolean = false): Promise<BlogPost | null> => {
+    const cached = !force ? getCachedPost(id) : null
+    if (cached) return cached
+
     setLoading(true)
     resetError()
 
     try {
-      // 从后端获取文章详情
-      const post = await blogApi.getPost(id)
-
-      // 如果文章不在缓存列表中，添加到列表
+      const post = await loadPostDetail(id, force)
       if (!posts.value.find((p: BlogPost) => p.id === id)) {
         posts.value.push(post)
       }
-
       return post
     } catch (e) {
       setError('获取文章失败', e instanceof Error ? e : new Error(String(e)))
@@ -207,37 +183,48 @@ export const useBlogStore = defineStore('blog', () => {
     }
   }
 
-  /**
-   * 获取热门文章排行
-   *
-   * 从后端获取阅读量最高的文章列表。
-   *
-   * @param limit 返回数量，默认 5
-   */
-  const fetchPopularPosts = async (limit: number = 5) => {
+  const fetchPopularPosts = async (limit: number = 5, force: boolean = false) => {
+    if (
+      !force &&
+      popularPosts.value.length > 0 &&
+      Date.now() - popularFetchedAt < LIST_CACHE_TTL_MS
+    ) {
+      return
+    }
     try {
       popularPosts.value = normalizePosts(await viewApi.getPopularPosts(limit))
+      popularFetchedAt = Date.now()
     } catch (e) {
       console.error('获取热门文章失败', e)
     }
   }
 
-  /**
-   * 记录并获取文章的阅读量
-   *
-   * 调用后端 API 记录文章阅读量（同一 IP 24 小时内只计一次），
-   * 同时更新本地缓存的阅读量。
-   *
-   * @param postId 文章 ID
-   * @returns 当前阅读量，失败返回 0
-   */
+  const fetchTags = async (force: boolean = false): Promise<Array<{ name: string; count: number }>> => {
+    if (!force && tags.value.length > 0 && Date.now() - tagsFetchedAt < DETAIL_CACHE_TTL_MS) {
+      return tags.value
+    }
+    try {
+      const result = await blogApi.getTags()
+      if (Array.isArray(result)) {
+        tags.value = result
+        tagsFetchedAt = Date.now()
+      }
+    } catch {
+      // 回退由调用方处理
+    }
+    return tags.value
+  }
+
   const recordAndGetViewCount = async (postId: number): Promise<number> => {
     try {
       const result: ViewCountResponse = await viewApi.recordView(postId)
-      // 更新缓存中的阅读量
       const post = posts.value.find((p: BlogPost) => p.id === postId)
       if (post) {
         post.view_count = result.view_count
+      }
+      const cached = postDetailCache.get(postId)
+      if (cached) {
+        cached.post.view_count = result.view_count
       }
       return result.view_count
     } catch (e) {
@@ -246,14 +233,13 @@ export const useBlogStore = defineStore('blog', () => {
     }
   }
 
-  // ========== 返回暴露的接口 ==========
-
   return {
     posts,
     loading,
     error,
     originalError,
     popularPosts,
+    tags,
     totalCount,
     currentPage,
     pageSize,
@@ -261,8 +247,13 @@ export const useBlogStore = defineStore('blog', () => {
     fetchAllPosts,
     fetchAdminPosts,
     getPostById,
+    getCachedPost,
+    loadPostDetail,
+    prefetchPost,
     fetchPostById,
     fetchPopularPosts,
+    fetchTags,
     recordAndGetViewCount,
+    invalidateCache,
   }
 })

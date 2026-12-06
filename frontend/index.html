@@ -3,7 +3,26 @@
   <head>
     <meta charset="UTF-8">
     <link rel="icon" href="/favicon.ico">
+    <link rel="alternate" type="application/rss+xml" title="手绘博客 RSS" href="/rss.xml">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <!-- 主题防闪烁脚本：在首屏渲染前同步应用亮/暗模式 -->
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('themeMode') || 'light';
+          var isDark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+            document.documentElement.style.backgroundColor = '#12161f';
+          } else {
+            document.documentElement.classList.remove('dark');
+            document.documentElement.style.backgroundColor = '#fbf9f4';
+          }
+        } catch (e) {}
+      })();
+    </script>
 
     <!-- 基础 Meta -->
     <title>手绘博客</title>
@@ -22,6 +41,19 @@
     <meta name="twitter:card" content="summary">
     <meta name="twitter:title" content="手绘博客">
     <meta name="twitter:description" content="记录想法，分享技术，热爱生活">
+
+    <!-- Google Fonts: 非阻塞异步加载，避免外网字体拖慢首屏渲染 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Noto+Serif+SC:wght@600;700&display=swap"
+      media="print"
+      onload="this.media='all'"
+    >
+    <noscript>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;700&family=Noto+Serif+SC:wght@600;700&display=swap">
+    </noscript>
 
     <!-- JSON-LD 占位 -->
     <script type="application/ld+json" id="json-ld"></script>

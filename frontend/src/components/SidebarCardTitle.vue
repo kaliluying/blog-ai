@@ -32,11 +32,12 @@ defineProps<{
 .sidebar-card-title {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 8px;
-  font-family: 'Caveat', cursive;
-  font-size: 1.5rem;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  font-weight: 700;
   color: var(--text-primary);
-  margin: 0 0 16px 0;
+  margin: 0 0 14px 0;
 }
 </style>

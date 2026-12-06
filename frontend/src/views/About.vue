@@ -1,40 +1,30 @@
 <!--
   About.vue - 关于页面组件
 
-  本组件展示博主个人信息，包括：
-  1. 个人介绍
-  2. 技能标签
-  3. 联系方式
+  展示博主个人信息、技能标签与真实可用的联系方式（联动公开站点配置）。
 -->
 
 <template>
-  <!-- 页面容器 -->
   <div class="about-page">
-    <!-- 手绘风格背景 -->
     <HandDrawnBackground />
 
-    <!-- 关于页面容器 -->
     <div class="about-container">
-      <!-- 主体卡片 -->
       <HandDrawnCard title="关于我" class="about-card">
         <div class="about-content">
-          <!-- 头像 -->
           <div class="about-avatar">
             <HandDrawnIcon type="heart" :size="80" />
           </div>
 
-          <!-- 个人介绍 -->
+          <h3 class="about-author">{{ settings.author_name }}</h3>
           <p class="about-intro">
-            你好！我是一个热爱技术和设计的开发者。
-            这个博客是我记录学习心得、分享技术经验的地方。
+            {{ settings.author_bio }}
           </p>
 
           <p>
-            我喜欢探索新的前端技术，热爱 Vue 生态系统，
-            同时也对用户体验设计充满热情。
+            这个博客是我记录学习心得、分享全栈开发实践和生活随笔的地方，
+            喜欢简洁流畅的交互，也喜欢手绘纸张般的温度。
           </p>
 
-          <!-- 技能标签 -->
           <h4>技能标签</h4>
           <div class="skills-list">
             <n-tag v-for="skill in skills" :key="skill" round size="medium">
@@ -42,17 +32,30 @@
             </n-tag>
           </div>
 
-          <!-- 联系方式 -->
           <h4>联系我</h4>
           <div class="contact-links">
-            <n-button quaternary>
-              <HandDrawnIcon type="comment" :size="20" />
-              GitHub
-            </n-button>
-            <n-button quaternary>
-              <HandDrawnIcon type="bookmark" :size="20" />
-              邮箱
-            </n-button>
+            <a
+              v-if="settings.github_url"
+              :href="settings.github_url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="contact-anchor"
+            >
+              <n-button quaternary>
+                <HandDrawnIcon type="comment" :size="20" />
+                <span class="contact-label">GitHub</span>
+              </n-button>
+            </a>
+            <a
+              v-if="settings.author_email"
+              :href="`mailto:${settings.author_email}`"
+              class="contact-anchor"
+            >
+              <n-button quaternary>
+                <HandDrawnIcon type="bookmark" :size="20" />
+                <span class="contact-label">邮箱</span>
+              </n-button>
+            </a>
           </div>
         </div>
       </HandDrawnCard>
@@ -61,17 +64,23 @@
 </template>
 
 <script setup lang="ts">
+import { computed, onMounted } from 'vue'
+import HandDrawnCard from '@/components/HandDrawnCard.vue'
+import HandDrawnIcon from '@/components/HandDrawnIcon.vue'
+import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
+import { useSiteSettingsStore } from '@/stores/settings'
+
 defineOptions({
   name: 'AboutPage'
 })
 
-// 导入自定义手绘风格组件
-import HandDrawnCard from '@/components/HandDrawnCard.vue'
-import HandDrawnIcon from '@/components/HandDrawnIcon.vue'
-import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
+const siteSettingsStore = useSiteSettingsStore()
+const settings = computed(() => siteSettingsStore.settings)
+const skills = ['Vue 3', 'TypeScript', 'Python', 'FastAPI', 'PostgreSQL', 'UI Design']
 
-// 技能标签列表
-const skills = ['Vue 3', 'TypeScript', 'Node.js', 'UI Design', 'FastAPI', 'PostgreSQL']
+onMounted(() => {
+  void siteSettingsStore.fetchPublicSettings()
+})
 </script>
 
 <style scoped>
@@ -84,7 +93,7 @@ const skills = ['Vue 3', 'TypeScript', 'Node.js', 'UI Design', 'FastAPI', 'Postg
 .about-container {
   position: relative;
   z-index: 1;
-  max-width: 600px;
+  max-width: 700px;
   margin: 0 auto;
 }
 
@@ -97,28 +106,36 @@ const skills = ['Vue 3', 'TypeScript', 'Node.js', 'UI Design', 'FastAPI', 'Postg
 }
 
 .about-avatar {
-  margin-bottom: 24px;
-  opacity: 0.8;
+  display: inline-flex;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.about-author {
+  font-family: var(--font-display);
+  font-size: 1.7rem;
+  margin: 0 0 10px;
+  color: var(--text-primary);
 }
 
 .about-intro {
-  font-size: 1.1rem;
-  line-height: 1.8;
-  color: #34495e;
-  margin-bottom: 16px;
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 14px;
 }
 
 .about-content p {
-  color: #5d6d7e;
-  line-height: 1.6;
+  line-height: 1.8;
+  color: var(--text-secondary);
   margin-bottom: 16px;
 }
 
 .about-content h4 {
-  font-family: 'Caveat', cursive;
-  font-size: 1.5rem;
-  color: #2c3e50;
-  margin: 24px 0 16px 0;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  color: var(--text-primary);
+  margin: 24px 0 12px;
 }
 
 .skills-list {
@@ -132,5 +149,13 @@ const skills = ['Vue 3', 'TypeScript', 'Node.js', 'UI Design', 'FastAPI', 'Postg
   display: flex;
   justify-content: center;
   gap: 16px;
+}
+
+.contact-anchor {
+  text-decoration: none;
+}
+
+.contact-label {
+  margin-left: 6px;
 }
 </style>

@@ -44,6 +44,7 @@ class BlogPostCreate(BlogPostBase):
 
     tags: List[str] = []
     publish_date: Optional[datetime] = Field(None, description="定时发布时间（可选）")
+    status: str = Field(default="published", pattern="^(draft|published)$", description="文章状态")
 
 
 class BlogPostUpdate(BlogPostBase):
@@ -54,6 +55,21 @@ class BlogPostUpdate(BlogPostBase):
     content: Optional[str] = None
     tags: Optional[List[str]] = None
     publish_date: Optional[datetime] = Field(None, description="定时发布时间（可选）")
+    status: Optional[str] = Field(None, pattern="^(draft|published)$", description="文章状态")
+
+
+class BatchDeleteRequest(BaseModel):
+    """批量删除文章请求"""
+
+    ids: List[int] = Field(..., min_length=1, max_length=100)
+
+
+class BatchTagsRequest(BaseModel):
+    """批量打标签请求"""
+
+    ids: List[int] = Field(..., min_length=1, max_length=100)
+    tags: List[str] = Field(..., max_length=20)
+    mode: str = Field(default="add", pattern="^(add|replace)$")
 
 
 class TitleCheckRequest(BaseModel):
@@ -81,6 +97,7 @@ class BlogPostResponse(BlogPostBase):
     updated_at: datetime
     tags: List[str] = []
     view_count: int = 0
+    status: str = "published"
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -94,6 +111,7 @@ class BlogPostListItem(BaseModel):
     date: datetime
     tags: List[str] = []
     view_count: int = 0
+    status: str = "published"
 
     model_config = ConfigDict(from_attributes=True)
 

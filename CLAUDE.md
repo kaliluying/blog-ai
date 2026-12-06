@@ -92,7 +92,7 @@ uv run pytest
 uv run pytest tests/test_posts.py -v  # Run specific test file
 ```
 
-**Database**: MySQL 8.4 (not PostgreSQL - migrated)
+**Database**: PostgreSQL + asyncpg（测试使用 SQLite + aiosqlite）
 
 ### Database Migrations (Alembic)
 
@@ -120,45 +120,47 @@ uv run alembic downgrade -1
 
 ### Backend
 - FastAPI + SQLAlchemy 2.0 (异步)
-- MySQL 8.4 + aiomysql (async)
+- PostgreSQL + asyncpg (async)
 - Alembic (数据库迁移)
 - Pytest (测试)
 
 ## Security
 
-- **XSS Protection**: All Markdown rendering uses `DOMPurify.sanitize()` with whitelisted tags. Use `renderMarkdownSafe()` or `renderMarkdownWithCodeSafe()` from `utils/markdown.ts`
-- **URL Validation**: Links only allow http/https protocols
-- **Authentication**: Simple admin password authentication (no JWT). Admin state stored in `auth.ts` store and `localStorage`
+- **XSS Protection**: All Markdown rendering uses `DOMPurify.sanitize()` with whitelisted tags and URL protocol validation. Use `renderMarkdownSafe()` or `renderMarkdownWithCodeSafe()` from `utils/markdown.ts`
+- **URL Validation**: Links and images only allow http/https (plus safe bitmap `data:image/` for images or relative paths)
+- **Authentication**: Admin password (`ADMIN_PASSWORD_HASH`, Argon2) issues stateless HS256 JWT (`JWT_SECRET`). Token stored in `auth.ts` store and `localStorage('adminToken')`
 - **Comments**: Anonymous comments with nickname stored in `localStorage` for convenience
 
 ## API Endpoints
 
 | Method | Endpoint | Description | Auth |
 |--------|----------|-------------|------|
-| GET | `/api/posts` | List posts (?skip=&limit=&include_scheduled=) | No |
-| GET | `/api/posts/{id}` | Get single post | No |
+| GET | `/api/posts` | List posts (?skip=&limit=&include_scheduled=&tag=) | No (scheduled requires Admin) |
+| GET | `/api/posts/count` | Post count (?include_scheduled=&tag=) | No (scheduled requires Admin) |
+| GET | `/api/tags` | List all tags and post counts | No |
+| GET | `/api/posts/{id}` | Get single post (scheduled hidden from non-admin) | No |
 | POST | `/api/posts` | Create post | Admin |
 | PUT | `/api/posts/{id}` | Update post | Admin |
 | DELETE | `/api/posts/{id}` | Delete post | Admin |
 | GET | `/api/posts/{id}/related` | Related posts by tags | No |
 | GET | `/api/posts/popular` | Popular posts | No |
-| POST | `/api/posts/{id}/view` | Record view (IP-limited) | No |
+| POST | `/api/posts/{id}/view` | Record view (IP-limited 24h) | No |
 | GET | `/api/search?q=` | Search posts | No |
 | GET | `/api/archive` | Archives by year/month | No |
 | GET | `/api/posts/{id}/comments` | Get comments (?sort=newest\|oldest) | No |
-| POST | `/api/comments` | Create comment (60s rate limit: 5 comments/IP) | No |
-| DELETE | `/api/comments/{id}` | Delete comment | Admin |
+| POST | `/api/comments` | Create comment (rate-limited per IP, default 5/60s) | No |
+| DELETE | `/api/comments/{id}` | Delete comment (cascades replies) | Admin |
 
 ## Admin Authentication
 
 - Admin login at `/admin/login` with `ADMIN_PASSWORD_HASH` env var (argon2 hash, **not plaintext**)
-- Token stored in backend memory and localStorage
+- Stateless JWT verified via `JWT_SECRET`, stored in `localStorage('adminToken')`
 
 ## Environment Variables (backend/.env)
 
 ```bash
 # Database connection
-DATABASE_URL=mysql+aiomysql://user:password@localhost:3306/blog
+DATABASE_URL=postgresql+asyncpg://user:password@localhost:5432/blog
 
 # Generate with: openssl rand -hex 32
 JWT_SECRET=your_jwt_secret_here
@@ -198,7 +200,6 @@ const themeStore = useThemeStore()
 
 themeStore.setTheme('light')   // Light mode
 themeStore.setTheme('dark')    // Dark mode
-themeStore.setTheme('system')  // Follow system
 themeStore.toggleTheme()       // Toggle between light/dark
 ```
 

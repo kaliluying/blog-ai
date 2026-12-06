@@ -25,7 +25,7 @@ os.environ.setdefault(
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from database import Base, get_db
-from main import app
+from main import app, invalidate_public_cache, clear_rate_limiters
 
 
 # 使用内存 SQLite 数据库进行测试
@@ -57,11 +57,16 @@ def event_loop() -> Generator[asyncio.AbstractEventLoop, None, None]:
 @pytest.fixture(autouse=True)
 async def setup_database() -> AsyncGenerator[None, None]:
     """在每个测试前创建表，测试后删除表"""
+    invalidate_public_cache()
+    clear_rate_limiters()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield
+    invalidate_public_cache()
+    clear_rate_limiters()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
 
 
 @pytest.fixture

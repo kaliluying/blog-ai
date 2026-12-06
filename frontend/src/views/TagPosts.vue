@@ -8,7 +8,7 @@
     <HandDrawnBackground />
 
     <div class="posts-container">
-      <HandDrawnCard class="posts-card">
+      <HandDrawnCard class="posts-card" :hover-effect="false">
         <div class="tag-header">
           <n-button quaternary @click="router.back()">
             ← 返回
@@ -17,7 +17,7 @@
             <n-tag size="large" round type="info">
               标签：{{ tag }}
             </n-tag>
-            <p class="tag-count">共 {{ filteredPosts.length }} 篇文章</p>
+            <p class="tag-count">共 {{ posts.length }} 篇文章</p>
           </div>
         </div>
 
@@ -26,12 +26,20 @@
           <p>加载中...</p>
         </div>
 
-        <div v-else-if="filteredPosts.length === 0" class="empty-state">
+        <div v-else-if="posts.length === 0" class="empty-state">
           <p>暂无该标签的文章</p>
         </div>
 
         <div v-else class="posts-list">
-          <HandDrawnCard v-for="post in filteredPosts" :key="post.id" :title="post.title" class="post-card">
+          <HandDrawnCard
+            v-for="post in posts"
+            :key="post.id"
+            :title="post.title"
+            class="post-card"
+            clickable
+            :aria-label="`阅读文章: ${post.title}`"
+            @click="readMore(post.id)"
+          >
             <div class="post-meta">
               <n-tag v-for="t in (post.tags || [])" :key="t" size="small" round>
                 {{ t }}
@@ -39,7 +47,7 @@
               <span class="post-date">{{ formatDate(post.date) }}</span>
             </div>
             <p class="post-excerpt">{{ post.excerpt }}</p>
-            <n-button quaternary @click="readMore(post.id)">
+            <n-button quaternary @click.stop="readMore(post.id)">
               阅读更多 →
             </n-button>
           </HandDrawnCard>
@@ -50,44 +58,49 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { NSpin, NButton, NTag } from 'naive-ui'
 import HandDrawnCard from '@/components/HandDrawnCard.vue'
 import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
-import { useBlogStore } from '@/stores/blog'
+import { blogApi } from '@/api'
 import type { BlogPost } from '@/types'
 import { formatDate } from '@/utils/date'
 
 const router = useRouter()
 const route = useRoute()
-const blogStore = useBlogStore()
 
-const loading = computed(() => blogStore.loading)
-const allPosts = computed(() => blogStore.posts)
+const loading = ref(false)
+const posts = ref<BlogPost[]>([])
 
 const tag = computed(() => route.params.tag as string)
 
-const filteredPosts = computed(() => {
-  if (!tag.value) return []
-  return allPosts.value.filter((post: BlogPost) => {
-    const tags = post.tags || []
-    return tags.some((t: string) => t.toLowerCase() === tag.value.toLowerCase())
-  })
-})
+const fetchTaggedPosts = async () => {
+  if (!tag.value) {
+    posts.value = []
+    return
+  }
+  loading.value = true
+  try {
+    posts.value = await blogApi.getPosts(0, 100, false, tag.value)
+  } catch (e) {
+    console.error('获取标签文章失败:', e)
+    posts.value = []
+  } finally {
+    loading.value = false
+  }
+}
 
 const readMore = (id: number) => {
   router.push(`/article/${id}`)
 }
 
 onMounted(() => {
-  if (allPosts.value.length === 0) {
-    blogStore.fetchPosts()
-  }
+  fetchTaggedPosts()
 })
 
 watch(() => route.params.tag, () => {
-  blogStore.fetchPosts()
+  fetchTaggedPosts()
 })
 </script>
 
@@ -126,7 +139,7 @@ watch(() => route.params.tag, () => {
 }
 
 .tag-count {
-  color: #7f8c8d;
+  color: var(--text-secondary);
   margin: 8px 0 0 0;
   font-size: 0.9rem;
 }
@@ -135,7 +148,7 @@ watch(() => route.params.tag, () => {
 .empty-state {
   text-align: center;
   padding: 40px;
-  color: #7f8c8d;
+  color: var(--text-secondary);
 }
 
 .loading-state p,
@@ -163,12 +176,12 @@ watch(() => route.params.tag, () => {
 
 .post-date {
   font-size: 0.85rem;
-  color: #7f8c8d;
+  color: var(--text-secondary);
   margin-left: auto;
 }
 
 .post-excerpt {
-  color: #5d6d7e;
+  color: var(--text-primary);
   line-height: 1.6;
   margin-bottom: 16px;
 }

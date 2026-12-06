@@ -28,6 +28,10 @@
                 <HandDrawnIcon type="star" :size="16" />
               </template>
             </n-input>
+            <!-- 导出备份 -->
+            <n-button :loading="exporting" @click="handleExportZip">
+              导出备份 (.zip)
+            </n-button>
             <!-- 新建文章按钮 -->
             <n-button type="primary" @click="router.push('/admin/posts/new')">
               <HandDrawnIcon type="star" :size="18" />
@@ -37,6 +41,30 @@
             <n-button quaternary type="error" @click="handleLogout">
               登出
             </n-button>
+          </div>
+        </div>
+
+        <!-- 批量操作工具栏 -->
+        <div v-if="checkedRowKeys.length > 0" class="batch-toolbar">
+          <span class="batch-count">已选择 {{ checkedRowKeys.length }} 篇文章</span>
+          <div class="batch-actions">
+            <n-input
+              v-model:value="batchTagsInput"
+              placeholder="输入标签（逗号分隔）"
+              size="small"
+              style="width: 200px"
+            />
+            <n-button size="small" :loading="batchLoading" @click="handleBatchTags">
+              批量追加标签
+            </n-button>
+            <HandDrawnConfirm
+              :message="`确定要批量删除选中的 ${checkedRowKeys.length} 篇文章吗？`"
+              :on-confirm="handleBatchDelete"
+            >
+              <n-button size="small" type="error" :loading="batchLoading">
+                批量删除
+              </n-button>
+            </HandDrawnConfirm>
           </div>
         </div>
 
@@ -55,6 +83,7 @@
         <!-- 文章表格 -->
         <n-data-table
           v-else
+          v-model:checked-row-keys="checkedRowKeys"
           :columns="columns"
           :data="paginatedPosts"
           :bordered="false"
@@ -85,7 +114,7 @@ import { ref, computed, onMounted, watch, h } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 
 // 从 naive-ui 导入组件和类型
-import { useMessage, NButton, NTag, NSpace, NInput } from 'naive-ui'
+import { useMessage, NButton, NTag, NSpace, NInput, NDataTable } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 
 // 导入自定义手绘风格组件
@@ -97,7 +126,7 @@ import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
 // 导入 Store 和 API
 import { useBlogStore } from '@/stores/blog'
 import { useAdminStore } from '@/stores/auth'
-import { blogApi } from '@/api'
+import { blogApi, adminApi } from '@/api'
 import type { BlogPost } from '@/types'
 import { formatDate } from '@/utils/date'
 
@@ -120,6 +149,10 @@ const message = useMessage()
 
 // 搜索关键词
 const searchKeyword = ref('')
+const checkedRowKeys = ref<number[]>([])
+const batchTagsInput = ref('')
+const batchLoading = ref(false)
+const exporting = ref(false)
 
 // 从 Store 获取加载状态
 const loading = computed(() => blogStore.loading)
@@ -175,7 +208,8 @@ const handleDelete = async (id: number) => {
   try {
     await blogApi.deletePost(id)
     message.success('删除成功')
-    blogStore.fetchPosts()
+    blogStore.invalidateCache()
+    await blogStore.fetchAdminPosts()
   } catch {
     message.error('删除失败')
   }
@@ -188,6 +222,66 @@ const handleLogout = () => {
   adminStore.logout()
 }
 
+const handleBatchDelete = async () => {
+  if (checkedRowKeys.value.length === 0) return
+  batchLoading.value = true
+  try {
+    const res = await adminApi.batchDeletePosts(checkedRowKeys.value)
+    message.success(`已删除 ${res.deleted} 篇文章`)
+    checkedRowKeys.value = []
+    blogStore.invalidateCache()
+    await blogStore.fetchAdminPosts()
+  } catch {
+    message.error('批量删除失败')
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+const handleBatchTags = async () => {
+  const tags = batchTagsInput.value
+    .split(/[,，]/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+  if (checkedRowKeys.value.length === 0 || tags.length === 0) {
+    message.warning('请先勾选文章并输入至少一个标签')
+    return
+  }
+  batchLoading.value = true
+  try {
+    const res = await adminApi.batchUpdatePostTags(checkedRowKeys.value, tags, 'add')
+    message.success(`已为 ${res.updated} 篇文章追加标签`)
+    batchTagsInput.value = ''
+    checkedRowKeys.value = []
+    blogStore.invalidateCache()
+    await blogStore.fetchAdminPosts()
+  } catch {
+    message.error('批量打标签失败')
+  } finally {
+    batchLoading.value = false
+  }
+}
+
+const handleExportZip = async () => {
+  exporting.value = true
+  try {
+    const blob = await adminApi.exportPostsZip()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'blog-posts-backup.zip'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+    message.success('导出成功')
+  } catch {
+    message.error('导出失败')
+  } finally {
+    exporting.value = false
+  }
+}
+
 /**
  * 创建表格列配置
  * 使用 h 函数手动创建 JSX 风格的列渲染
@@ -195,6 +289,9 @@ const handleLogout = () => {
  * @returns 表格列配置数组
  */
 const createColumns = (): DataTableColumns<BlogPost> => [
+  {
+    type: 'selection'
+  },
   // ID 列
   {
     title: 'ID',
@@ -223,6 +320,9 @@ const createColumns = (): DataTableColumns<BlogPost> => [
     key: 'status',
     width: 100,
     render: (row) => {
+      if (row.status === 'draft') {
+        return h(NTag, { type: 'default', size: 'small' }, () => '草稿')
+      }
       if (row.is_scheduled) {
         return h(NTag, { type: 'warning', size: 'small' }, () => '定时中')
       }
@@ -273,7 +373,7 @@ const paginationConfig = ref({
   pageSize: 10,
   showSizePicker: true,
   pageSizes: [10, 20, 50],
-  prefix: (info: { itemCount: number }) => `共 ${info.itemCount} 篇`
+  prefix: (info: { itemCount?: number }) => `共 ${info.itemCount ?? 0} 篇`
 })
 
 /**
@@ -341,6 +441,32 @@ watch(searchKeyword, () => {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.batch-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  background: var(--bg-secondary);
+  border: 1.5px dashed var(--accent-color);
+  border-radius: 8px;
+}
+
+.batch-count {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .admin-title {

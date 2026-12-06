@@ -110,6 +110,7 @@ const stats = ref<DashboardStats>({
   total_comments: 0,
   total_views: 0,
   scheduled_posts: 0,
+  draft_posts: 0,
   monthly_posts: []
 })
 const loading = ref(true)
@@ -140,8 +141,8 @@ const statsCards = computed(() => [
   },
   {
     key: 'scheduled',
-    label: '定时发布',
-    value: stats.value.scheduled_posts,
+    label: '定时 / 草稿',
+    value: stats.value.scheduled_posts + (stats.value.draft_posts ?? 0),
     icon: 'tag' as const,
     color: 'purple'
   }

@@ -50,6 +50,9 @@
 // 从 vue 导入 Composition API 工具
 import { ref } from 'vue'
 
+// 从 naive-ui 导入按需组件
+import { NModal, NButton } from 'naive-ui'
+
 // 导入手绘风格图标组件
 import HandDrawnIcon from './HandDrawnIcon.vue'
 

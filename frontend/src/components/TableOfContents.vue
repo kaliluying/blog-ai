@@ -58,15 +58,14 @@ const scrollTo = (id: string) => {
 
 .toc-card {
   width: 100%;
-  padding: 16px;
 }
 
 .toc-title {
-  margin: 0 0 12px;
-  font-family: 'Caveat', cursive;
-  font-size: 1.5rem;
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
   color: var(--text-primary);
-  font-weight: normal;
+  font-weight: 700;
 }
 
 .toc-list {
@@ -90,16 +89,16 @@ const scrollTo = (id: string) => {
 }
 
 .toc-item:hover {
-  color: #3498db;
-  background: rgba(52, 152, 219, 0.08);
-  border-left-color: rgba(52, 152, 219, 0.3);
+  color: var(--accent-secondary);
+  background: rgba(43, 108, 176, 0.08);
+  border-left-color: rgba(43, 108, 176, 0.35);
 }
 
 .toc-item.active {
-  color: #3498db;
-  border-left-color: #3498db;
-  background: rgba(52, 152, 219, 0.12);
-  font-weight: 500;
+  color: var(--accent-secondary);
+  border-left-color: var(--accent-secondary);
+  background: rgba(43, 108, 176, 0.12);
+  font-weight: 600;
 }
 
 /* 层级缩进 */

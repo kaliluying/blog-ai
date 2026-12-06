@@ -8,6 +8,7 @@ declare module 'roughjs' {
     strokeWidth?: number
     fill?: string
     fillStyle?: string
+    seed?: number
   }
 
   export interface RoughGenerator {

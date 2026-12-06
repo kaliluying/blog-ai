@@ -20,7 +20,7 @@ SQLAlchemy ORM 数据模型定义模块
 # 标准库导入
 from datetime import datetime
 from typing import override
-from sqlalchemy import JSON, String, Text, DateTime, Integer
+from sqlalchemy import JSON, String, Text, DateTime, Integer, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -92,7 +92,12 @@ class BlogPost(Base):
         JSON().with_variant(JSONB, "postgresql"),
         default=list,
     )
-    date: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    date: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, index=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), default="published", server_default="published", nullable=False, index=True
+    )
     view_count: Mapped[int] = mapped_column(
         Integer, default=0, nullable=False, index=True
     )
@@ -139,3 +144,15 @@ class SiteSettings(Base):
     @override
     def __repr__(self) -> str:
         return f"<SiteSettings(key='{self.key}', value='{self.value}')>"
+
+
+class PostViewIP(Base):
+    """文章阅读去重记录模型（同一 IP 24 小时内仅计数一次）"""
+
+    __tablename__ = "post_view_ips"
+    __table_args__ = (UniqueConstraint("post_id", "ip", name="post_view_ips_post_id_ip_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    post_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    ip: Mapped[str] = mapped_column(String(45), nullable=False)
+    viewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

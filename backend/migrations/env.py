@@ -20,8 +20,9 @@ from dotenv import load_dotenv
 
 _ = load_dotenv()
 
-# Import Base from database module for autogenerate
+# Import Base and models from application for autogenerate
 from database import Base
+import models  # noqa: F401
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

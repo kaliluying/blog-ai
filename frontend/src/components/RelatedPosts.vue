@@ -81,10 +81,10 @@ watch(() => props.postId, () => {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text-primary);
-  font-family: 'Caveat', cursive;
-  font-size: 1.2rem;
+  font-family: var(--font-display);
+  font-size: 1.3rem;
 }
 
 .related-list {
