@@ -410,7 +410,7 @@ const updateSEO = () => {
 
   const title = `${post.value.title} - 手绘博客`
   const description = post.value.excerpt || ''
-  const url = `https://blog.gmlblog.top/article/${post.value.id}`
+  const url = `https://blog.gmlhub.top/article/${post.value.id}`
 
   // 更新 title
   document.title = title
@@ -461,7 +461,7 @@ const updateSEO = () => {
     'publisher': {
       '@type': 'Organization',
       'name': '手绘博客',
-      'url': 'https://blog.gmlblog.top/'
+      'url': 'https://blog.gmlhub.top/'
     },
     'url': url
   }

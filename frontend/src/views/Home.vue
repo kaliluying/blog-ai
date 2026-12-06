@@ -256,7 +256,7 @@ onMounted(async () => {
 const updateSEO = () => {
   const title = '手绘博客 - 首页'
   const description = '记录想法，分享技术，热爱生活'
-  const url = 'https://blog.gmlblog.top/'
+  const url = 'https://blog.gmlhub.top/'
 
   document.title = title
 

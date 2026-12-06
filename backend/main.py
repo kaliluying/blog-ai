@@ -1534,10 +1534,15 @@ async def update_setting(
 # ========== SEO 路由 ==========
 
 
+def get_site_url() -> str:
+    """获取站点对外基础 URL（去除末尾斜杠）"""
+    return os.getenv("SITE_URL", "https://blog.gmlhub.top").rstrip("/")
+
+
 @app.get("/robots.txt", response_class=PlainTextResponse)
 async def get_robots_txt():
     """获取 robots.txt"""
-    site_url = os.getenv("SITE_URL", "https://blog.gmlblog.top")
+    site_url = get_site_url()
     return f"""User-agent: *
 Allow: /
 Disallow: /admin/
@@ -1561,7 +1566,7 @@ async def get_sitemap_xml(db: AsyncSession = Depends(get_db)):
     result = await db.execute(query.order_by(BlogPost.date.desc()))
     posts = result.all()
 
-    site_url = os.getenv("SITE_URL", "https://blog.gmlblog.top")
+    site_url = get_site_url()
 
     xml_content = '<?xml version="1.0" encoding="UTF-8"?>\n'
     xml_content += '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
@@ -1595,7 +1600,7 @@ async def get_rss_xml(response: Response, db: AsyncSession = Depends(get_db)):
     """生成 RSS 2.0 订阅源（最近 20 篇已发布文章）"""
     response.headers["Cache-Control"] = "public, max-age=60"
     now = utc_now()
-    site_url = os.getenv("SITE_URL", "https://blog.gmlblog.top").rstrip("/")
+    site_url = get_site_url()
 
     settings_list = await get_all_settings(db)
     settings_map = {s.key: s.value for s in settings_list}

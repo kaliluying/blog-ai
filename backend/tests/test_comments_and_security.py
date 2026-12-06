@@ -252,9 +252,11 @@ async def test_draft_isolation_adjacent_and_rss(client):
     adj_p1 = (await client.get(f"/api/posts/{p1}/adjacent")).json()
     assert adj_p1["next"]["id"] == p2
 
-    # RSS 仅含已发布文章
+    # RSS 仅含已发布文章，且使用正确域名
     rss = await client.get("/rss.xml")
     assert rss.status_code == 200
+    assert "https://blog.gmlhub.top/" in rss.text
+    assert "gmlblog.top" not in rss.text
     assert "第一篇已发布" in rss.text
     assert "草稿文章" not in rss.text
 
