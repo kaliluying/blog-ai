@@ -83,8 +83,15 @@ export const useAdminStore = defineStore('admin', () => {
         return false
       }
     } catch (e: unknown) {
-      const err = e as { response?: { data?: { message?: string } } }
-      error.value = err.response?.data?.message || '登录失败，请稍后重试'
+      const err = e as {
+        message?: string
+        originalError?: { response?: { data?: { detail?: string; message?: string } } }
+      }
+      error.value =
+        err.originalError?.response?.data?.detail ||
+        err.originalError?.response?.data?.message ||
+        err.message ||
+        '登录失败，请稍后重试'
       return false
     } finally {
       loading.value = false

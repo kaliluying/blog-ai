@@ -1,52 +1,92 @@
-<template>
-  <div class="admin-login-container">
-    <div class="login-card">
-      <h1>管理员登录</h1>
-      <p class="subtitle">请输入管理员密码</p>
+<!--
+  AdminLogin.vue - 管理员登录页面
 
-      <form @submit.prevent="handleLogin" class="login-form">
-        <div class="form-group">
-          <label for="password">密码</label>
-          <input
-            id="password"
-            v-model="password"
-            type="password"
-            placeholder="请输入密码"
-            :disabled="loading"
-            autocomplete="off"
-          />
+  采用与全站一致的手绘手账风格（HandDrawnCard + HandDrawnBackground + 亮/暗主题自适应）。
+-->
+
+<template>
+  <div class="admin-login-page">
+    <HandDrawnBackground />
+    <PageDecorations />
+
+    <div class="admin-login-container">
+      <HandDrawnCard class="login-card" :hover-effect="false">
+        <div class="login-header">
+          <div class="login-emblem">
+            <HandDrawnIcon type="bookmark" :size="40" />
+          </div>
+          <h1 class="login-title">博主验证</h1>
+          <p class="login-subtitle">输入管理员密码以进入{{ siteTitle }}后台</p>
         </div>
 
-        <p v-if="error" class="error-message">{{ error }}</p>
+        <HandDrawnDivider />
 
-        <button type="submit" class="login-button" :disabled="loading">
-          {{ loading ? '登录中...' : '登录' }}
-        </button>
-      </form>
+        <form class="login-form" @submit.prevent="handleLogin">
+          <div class="form-group">
+            <label for="admin-password" class="form-label">管理员密码</label>
+            <n-input
+              id="admin-password"
+              v-model:value="password"
+              type="password"
+              show-password-on="click"
+              size="large"
+              placeholder="请输入管理员密码"
+              :disabled="loading"
+              :input-props="{ autocomplete: 'current-password' }"
+              @keyup.enter="handleLogin"
+            />
+          </div>
 
-      <div class="back-link">
-        <router-link to="/">返回首页</router-link>
-      </div>
+          <p v-if="error" class="error-message" role="alert">
+            {{ error }}
+          </p>
+
+          <n-button
+            type="primary"
+            size="large"
+            block
+            attr-type="submit"
+            :loading="loading"
+            class="login-button"
+          >
+            {{ loading ? '验证中...' : '进入后台' }}
+          </n-button>
+        </form>
+
+        <div class="back-link">
+          <router-link to="/">← 返回博客首页</router-link>
+        </div>
+      </HandDrawnCard>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAdminStore } from '@/stores/auth'
+import { useSiteSettingsStore } from '@/stores/settings'
+import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
+import PageDecorations from '@/components/PageDecorations.vue'
+import HandDrawnCard from '@/components/HandDrawnCard.vue'
+import HandDrawnDivider from '@/components/HandDrawnDivider.vue'
+import HandDrawnIcon from '@/components/HandDrawnIcon.vue'
+
+defineOptions({ name: 'AdminLoginPage' })
 
 const router = useRouter()
 const route = useRoute()
 const adminStore = useAdminStore()
+const siteSettingsStore = useSiteSettingsStore()
 
+const siteTitle = computed(() => siteSettingsStore.settings.site_title || '手绘博客')
 const password = ref('')
 const loading = ref(false)
 const error = ref('')
 
 const handleLogin = async () => {
   if (!password.value) {
-    error.value = '请输入密码'
+    error.value = '请输入管理员密码'
     return
   }
 
@@ -57,7 +97,6 @@ const handleLogin = async () => {
     const success = await adminStore.login(password.value)
 
     if (success) {
-      // 登录成功，跳转到目标页面或管理页面
       const redirect = route.query.redirect as string
       router.push(redirect || '/admin/posts')
     } else {
@@ -72,118 +111,105 @@ const handleLogin = async () => {
 </script>
 
 <style scoped>
-.admin-login-container {
-  min-height: 60vh;
+.admin-login-page {
+  position: relative;
+  min-height: calc(100vh - 130px);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 2rem;
+  padding: 40px 20px;
+}
+
+.admin-login-container {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 430px;
 }
 
 .login-card {
-  background: #fff;
-  border-radius: 12px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
-  padding: 2.5rem;
   width: 100%;
-  max-width: 400px;
+}
+
+.login-header {
   text-align: center;
+  padding: 4px 0 8px;
 }
 
-h1 {
-  margin: 0 0 0.5rem;
-  font-size: 1.75rem;
-  color: #333;
+.login-emblem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--bg-secondary);
+  border: 1.5px dashed var(--border-subtle);
+  margin-bottom: 12px;
 }
 
-.subtitle {
-  margin: 0 0 2rem;
-  color: #666;
-  font-size: 0.95rem;
+.login-title {
+  margin: 0 0 6px;
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.login-subtitle {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.94rem;
 }
 
 .login-form {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 18px;
+  margin-top: 16px;
 }
 
 .form-group {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 8px;
   text-align: left;
 }
 
-label {
-  font-size: 0.9rem;
-  color: #555;
-  font-weight: 500;
-}
-
-input {
-  padding: 0.75rem 1rem;
-  border: 2px solid #e8e8e8;
-  border-radius: 8px;
-  font-size: 1rem;
-  transition: border-color 0.2s;
-}
-
-input:focus {
-  outline: none;
-  border-color: #4a9eff;
-}
-
-input:disabled {
-  background: #f5f5f5;
-  cursor: not-allowed;
+.form-label {
+  font-size: 0.92rem;
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .error-message {
-  color: #e74c3c;
+  color: var(--accent-color);
   font-size: 0.9rem;
   margin: 0;
-  padding: 0.75rem;
-  background: #fdf2f2;
+  padding: 10px 12px;
+  background: rgba(194, 89, 63, 0.1);
+  border: 1px dashed var(--accent-color);
   border-radius: 6px;
+  text-align: center;
 }
 
 .login-button {
-  padding: 0.875rem;
-  background: #4a9eff;
-  color: white;
-  border: none;
-  border-radius: 8px;
-  font-size: 1rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.2s, transform 0.1s;
-}
-
-.login-button:hover:not(:disabled) {
-  background: #3a8eef;
-}
-
-.login-button:active:not(:disabled) {
-  transform: scale(0.98);
-}
-
-.login-button:disabled {
-  background: #a0c4ff;
-  cursor: not-allowed;
+  margin-top: 4px;
 }
 
 .back-link {
-  margin-top: 1.5rem;
-  font-size: 0.9rem;
+  margin-top: 20px;
+  text-align: center;
+  font-size: 0.92rem;
 }
 
 .back-link a {
-  color: #666;
+  color: var(--text-secondary);
   text-decoration: none;
+  transition: color 0.2s ease;
 }
 
 .back-link a:hover {
-  color: #4a9eff;
+  color: var(--accent-color);
 }
 </style>
