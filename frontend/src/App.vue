@@ -42,15 +42,7 @@
                   <nav class="nav" aria-label="主导航">
                     <router-link to="/" class="nav-link" exact-active-class="is-active">首页</router-link>
                     <router-link to="/archive" class="nav-link" active-class="is-active">归档</router-link>
-                    <template v-if="authStore.isLoggedIn">
-                      <router-link to="/admin/posts" class="nav-link" active-class="is-active">管理</router-link>
-                      <n-dropdown :options="adminMenuOptions" @select="handleAdminMenuSelect">
-                        <button type="button" class="nav-link nav-dropdown-btn">博主</button>
-                      </n-dropdown>
-                    </template>
-                    <template v-else>
-                      <router-link to="/admin/posts" class="nav-link" active-class="is-active">管理</router-link>
-                    </template>
+                    <router-link to="/admin/posts" class="nav-link" active-class="is-active">管理</router-link>
                     <router-link to="/about" class="nav-link" active-class="is-active">关于</router-link>
 
                     <div class="header-actions">
@@ -151,12 +143,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, h, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { NIcon, type GlobalThemeOverrides, darkTheme } from 'naive-ui'
 
 import HandDrawnIcon from '@/components/HandDrawnIcon.vue'
-import { SearchIcon, WriteIcon, LogoutIcon, SunIcon, MoonIcon, SystemIcon } from '@/components/icons'
+import { SearchIcon, SunIcon, MoonIcon, SystemIcon } from '@/components/icons'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import { useSiteSettingsStore } from '@/stores/settings'
@@ -210,31 +202,6 @@ const themeTitle = computed(() => {
 
 const handleThemeToggle = () => {
   themeStore.toggleTheme()
-}
-
-const adminMenuOptions = [
-  {
-    label: '写文章',
-    key: 'write',
-    icon: () => h(NIcon, null, { default: () => h(WriteIcon) })
-  },
-  { type: 'divider', key: 'd1' },
-  {
-    label: '退出登录',
-    key: 'logout',
-    icon: () => h(NIcon, null, { default: () => h(LogoutIcon) })
-  }
-]
-
-const handleAdminMenuSelect = (key: string) => {
-  switch (key) {
-    case 'write':
-      router.push('/admin/posts/new')
-      break
-    case 'logout':
-      authStore.logout()
-      break
-  }
 }
 
 const handleSearch = () => {
@@ -424,13 +391,6 @@ body {
   background: var(--accent-color);
   border-radius: 2px;
   transform: rotate(-1deg);
-}
-
-.nav-dropdown-btn {
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  font-family: inherit;
 }
 
 .header-actions {

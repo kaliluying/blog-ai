@@ -34,8 +34,7 @@
             </n-button>
             <!-- 新建文章按钮 -->
             <n-button type="primary" @click="router.push('/admin/posts/new')">
-              <HandDrawnIcon type="star" :size="18" />
-              新建文章
+              + 新建文章
             </n-button>
             <!-- 登出按钮 -->
             <n-button quaternary type="error" @click="handleLogout">

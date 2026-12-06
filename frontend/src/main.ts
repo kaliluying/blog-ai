@@ -20,7 +20,6 @@ import {
   NTag,
   NSkeleton,
   NPagination,
-  NDropdown,
   NSpin
 } from 'naive-ui'
 
@@ -41,7 +40,6 @@ const naive = create({
     NTag,
     NSkeleton,
     NPagination,
-    NDropdown,
     NSpin
   ]
 })

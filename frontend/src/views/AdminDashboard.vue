@@ -66,8 +66,7 @@
               block
               @click="router.push('/admin/posts/new')"
             >
-              <HandDrawnIcon type="star" :size="18" />
-              写新文章
+              + 写新文章
             </n-button>
             <n-button
               block
