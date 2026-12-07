@@ -9,6 +9,7 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useMessage, useDialog } from 'naive-ui'
 import { useAuthStore } from '@/stores/auth'
+import { navigateBack } from '@/utils/navigation'
 
 /**
  * 登录对话框 composable
@@ -33,7 +34,7 @@ export function useLoginDialog(options: {
    */
   const safeBack = () => {
     try {
-      router.back()
+      navigateBack(router, '/')
     } catch {
       // 如果不在路由环境中，忽略错误
     }

@@ -2,7 +2,7 @@
   <div class="search-page">
     <div class="container">
       <div class="page-header">
-        <n-button quaternary @click="router.back()">
+        <n-button quaternary @click="handleBack">
           ← 返回
         </n-button>
         <h1 class="page-title">
@@ -58,6 +58,7 @@ import { NButton, NEmpty, NInput, NSpin, NTag } from 'naive-ui'
 import { blogApi } from '@/api'
 import type { BlogPost } from '@/types'
 import { formatShortDate } from '@/utils/date'
+import { navigateBack } from '@/utils/navigation'
 
 defineOptions({
   name: 'SearchPage'
@@ -65,6 +66,7 @@ defineOptions({
 
 const route = useRoute()
 const router = useRouter()
+const handleBack = () => navigateBack(router, '/')
 const searchQuery = ref('')
 const inputKeyword = ref('')
 const results = ref<BlogPost[]>([])

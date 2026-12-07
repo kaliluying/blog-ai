@@ -21,7 +21,7 @@
         <!-- 页面头部 -->
         <div class="page-header">
           <!-- 返回按钮 -->
-          <n-button quaternary @click="router.back()">
+          <n-button quaternary @click="handleBack">
             ← 返回
           </n-button>
           <h1 class="page-title">{{ isEditMode ? '编辑文章' : '新建文章' }}</h1>
@@ -140,7 +140,7 @@
 
           <!-- 表单操作按钮 -->
           <div class="form-actions">
-            <n-button @click="router.back()">取消</n-button>
+            <n-button @click="handleBack">取消</n-button>
             <n-button :loading="submitting" @click="handleSubmit('draft')">
               保存为草稿
             </n-button>
@@ -185,6 +185,7 @@ import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
 import { blogApi } from '@/api'
 import type { BlogPostCreate } from '@/types'
 import { renderMarkdownSafe } from '@/utils/markdown'
+import { navigateBack } from '@/utils/navigation'
 
 // 导入 stores
 import { useAuthStore } from '@/stores/auth'
@@ -202,6 +203,8 @@ type SubmitData = BlogPostCreate & {
 
 // 路由实例
 const router = useRouter()
+
+const handleBack = () => navigateBack(router, '/admin/posts')
 
 // 路由参数（用于判断是否为编辑模式）
 const route = useRoute()

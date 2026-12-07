@@ -67,7 +67,7 @@
             <HandDrawnCard class="article-card" :hover-effect="false">
               <!-- 文章头部：标题和元信息 -->
               <div class="article-header">
-                <n-button quaternary @click="router.back()" class="back-btn" aria-label="返回上一页">
+                <n-button quaternary @click="handleBack" class="back-btn" aria-label="返回上一页">
                   ← 返回
                 </n-button>
                 <h1 class="article-title">{{ post.title }}</h1>
@@ -183,6 +183,7 @@ import { blogApi, commentApi } from '@/api'
 import type { BlogPost, Comment, AdjacentPostsResponse } from '@/types'
 import { renderMarkdownWithCodeSafe } from '@/utils/markdown'
 import { formatDate } from '@/utils/date'
+import { navigateBack } from '@/utils/navigation'
 
 // 导入博客 Store（用于记录浏览）
 import { useBlogStore } from '@/stores/blog'
@@ -215,6 +216,9 @@ const route = useRoute()
 
 // 路由实例（用于页面导航）
 const router = useRouter()
+
+// 安全返回上一页（直接链接进入时兜底回首页）
+const handleBack = () => navigateBack(router, '/')
 
 // 博客 Store 实例（用于记录浏览）
 const blogStore = useBlogStore()

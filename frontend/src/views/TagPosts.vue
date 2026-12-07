@@ -10,7 +10,7 @@
     <div class="posts-container">
       <HandDrawnCard class="posts-card" :hover-effect="false">
         <div class="tag-header">
-          <n-button quaternary @click="router.back()">
+          <n-button quaternary @click="handleBack">
             ← 返回
           </n-button>
           <div class="tag-title-wrapper">
@@ -66,9 +66,12 @@ import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
 import { blogApi } from '@/api'
 import type { BlogPost } from '@/types'
 import { formatDate } from '@/utils/date'
+import { navigateBack } from '@/utils/navigation'
 
 const router = useRouter()
 const route = useRoute()
+
+const handleBack = () => navigateBack(router, '/')
 
 const loading = ref(false)
 const posts = ref<BlogPost[]>([])
