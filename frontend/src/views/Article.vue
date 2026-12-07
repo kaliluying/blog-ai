@@ -426,15 +426,23 @@ const updateSEO = () => {
     'og:description': description,
     'og:url': url,
     'og:type': 'article',
+    'article:published_time': post.value.date,
+    'article:modified_time': post.value.updated_at || post.value.date,
     'twitter:title': title,
     'twitter:description': description,
+  }
+
+  if (post.value.tags && post.value.tags.length > 0) {
+    post.value.tags.forEach((tag, index) => {
+      metaMap[`article:tag:${index}`] = tag
+    })
   }
 
   Object.entries(metaMap).forEach(([name, content]) => {
     let meta = document.querySelector(`meta[name="${name}"], meta[property="${name}"]`)
     if (!meta) {
       meta = document.createElement('meta')
-      if (name.startsWith('og:') || name.startsWith('twitter:')) {
+      if (name.startsWith('og:') || name.startsWith('twitter:') || name.startsWith('article:')) {
         meta.setAttribute('property', name)
       } else {
         meta.setAttribute('name', name)
@@ -467,7 +475,8 @@ const updateSEO = () => {
       'name': '手绘博客',
       'url': 'https://blog.gmlhub.top/'
     },
-    'url': url
+    'url': url,
+    'keywords': post.value.tags?.join(', ') || ''
   }
 
   const scriptEl = document.getElementById('json-ld')
