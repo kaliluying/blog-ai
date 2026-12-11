@@ -284,6 +284,11 @@
   - `scheduled_posts`
   - `monthly_posts`（最近 6 个月，`[{ month, count }]`）
 
+#### GET `/api/admin/search-stats`（管理员）
+
+- Query：`days` (int, 1-365, default 30)
+- 响应字段：`days`、`total`（搜索次数）、`top`（热词 `[{ query, count }]`）、`zero_results`（零结果词同结构）
+
 #### GET `/api/admin/comments`（管理员）
 
 - Query：

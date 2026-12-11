@@ -241,3 +241,50 @@ async def test_like_nonexistent_post(client):
     """测试对不存在文章点赞返回 404"""
     response = await client.post("/api/posts/999/like")
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_popular_posts_use_likes(client):
+    """热门排行应把点赞计入热度（点赞 × 5 高于零阅读）"""
+    token = await get_admin_token(client)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    plain = await client.post(
+        "/api/posts",
+        json={"title": "无互动文章", "excerpt": "摘要", "content": "正文", "tags": []},
+        headers=headers,
+    )
+    liked = await client.post(
+        "/api/posts",
+        json={"title": "被点赞文章", "excerpt": "摘要", "content": "正文", "tags": []},
+        headers=headers,
+    )
+    assert plain.status_code == 201 and liked.status_code == 201
+
+    like_resp = await client.post(f"/api/posts/{liked.json()['id']}/like")
+    assert like_resp.json()["count"] == 1
+
+    popular = await client.get("/api/posts/popular")
+    assert popular.status_code == 200
+    assert popular.json()[0]["id"] == liked.json()["id"]
+
+
+@pytest.mark.asyncio
+async def test_search_stats(client):
+    """搜索应落日志，管理员可查看热词与零结果词"""
+    keyword = "绝对搜不到的词xyz"
+    search_resp = await client.get("/api/search", params={"q": keyword})
+    assert search_resp.status_code == 200
+    assert search_resp.json() == []
+
+    unauthorized = await client.get("/api/admin/search-stats")
+    assert unauthorized.status_code == 401
+
+    token = await get_admin_token(client)
+    stats_resp = await client.get(
+        "/api/admin/search-stats", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert stats_resp.status_code == 200
+    data = stats_resp.json()
+    assert data["total"] >= 1
+    assert any(item["query"] == keyword for item in data["zero_results"])

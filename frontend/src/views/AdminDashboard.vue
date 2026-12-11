@@ -86,6 +86,37 @@
         </HandDrawnCard>
       </div>
     </div>
+
+    <!-- 搜索洞察 -->
+    <div class="search-insights">
+      <HandDrawnCard class="insights-card">
+        <h3 class="chart-title">
+          搜索洞察（近 {{ searchStats.days }} 天，共 {{ searchStats.total }} 次）
+        </h3>
+        <div class="insights-grid">
+          <div>
+            <h4 class="insights-subtitle">热门搜索</h4>
+            <ul class="insights-list">
+              <li v-for="item in searchStats.top" :key="item.query">
+                <span class="insights-query">{{ item.query }}</span>
+                <span class="insights-count">{{ item.count }}</span>
+              </li>
+              <li v-if="!searchStats.top.length" class="insights-empty">暂无数据</li>
+            </ul>
+          </div>
+          <div>
+            <h4 class="insights-subtitle">零结果搜索</h4>
+            <ul class="insights-list">
+              <li v-for="item in searchStats.zero_results" :key="item.query">
+                <span class="insights-query">{{ item.query }}</span>
+                <span class="insights-count">{{ item.count }}</span>
+              </li>
+              <li v-if="!searchStats.zero_results.length" class="insights-empty">暂无数据</li>
+            </ul>
+          </div>
+        </div>
+      </HandDrawnCard>
+    </div>
   </div>
 </template>
 
@@ -96,7 +127,7 @@ import { NButton } from 'naive-ui'
 import HandDrawnCard from '@/components/HandDrawnCard.vue'
 import HandDrawnIcon from '@/components/HandDrawnIcon.vue'
 import { adminApi } from '@/api'
-import type { DashboardStats } from '@/types'
+import type { DashboardStats, SearchStats } from '@/types'
 import { useAdminStore } from '@/stores/auth'
 
 // ========== 响应式状态 ==========
@@ -113,6 +144,7 @@ const stats = ref<DashboardStats>({
   monthly_posts: []
 })
 const loading = ref(true)
+const searchStats = ref<SearchStats>({ days: 30, total: 0, top: [], zero_results: [] })
 
 // ========== 计算属性 ==========
 
@@ -196,6 +228,12 @@ onMounted(async () => {
   }
 
   fetchStats()
+
+  try {
+    searchStats.value = await adminApi.getSearchStats()
+  } catch (error) {
+    console.error('获取搜索洞察失败:', error)
+  }
 })
 </script>
 
@@ -377,6 +415,61 @@ onMounted(async () => {
 
 :global(.dark) .bar-label {
   color: var(--text-secondary, #a0a0a0);
+}
+
+/* 搜索洞察 */
+.search-insights {
+  margin-top: 20px;
+}
+
+.insights-card {
+  padding: 24px;
+}
+
+.insights-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 24px;
+  margin-top: 12px;
+}
+
+.insights-subtitle {
+  margin: 0 0 8px;
+  font-size: 0.95rem;
+  color: var(--text-secondary, #666);
+}
+
+.insights-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.insights-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--border-subtle, rgba(0, 0, 0, 0.1));
+  font-size: 0.9rem;
+}
+
+.insights-query {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary, #2c3e50);
+}
+
+.insights-count {
+  flex: none;
+  color: var(--text-secondary, #666);
+}
+
+.insights-empty {
+  color: var(--text-secondary, #999);
+  font-size: 0.9rem;
+  padding: 5px 0;
 }
 
 /* 响应式 */

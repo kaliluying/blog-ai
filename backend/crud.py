@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
 # 内部模块导入
-from models import BlogPost, Comment, PostLike, PostViewIP, SiteSettings
+from models import BlogPost, Comment, PostLike, PostViewIP, SearchLog, SiteSettings
 from schemas import BlogPostCreate, BlogPostUpdate
 from utils.time import utc_now
 
@@ -438,6 +438,42 @@ async def search_posts(
     return [(post, None) for post in result.scalars().all()]
 
 
+# ========== 搜索洞察 ==========
+
+
+async def log_search(db: AsyncSession, query: str, result_count: int) -> None:
+    """记录一次搜索（用于热词与零结果统计）"""
+    db.add(SearchLog(query=query, result_count=result_count))
+    await db.commit()
+
+
+async def get_search_stats(db: AsyncSession, days: int = 30) -> dict:
+    """统计最近 N 天的搜索热词与零结果词"""
+    since = utc_now() - timedelta(days=days)
+    query_col = func.lower(SearchLog.query).label("query")
+
+    async def group_queries(extra_conditions: list) -> list[dict]:
+        rows = await db.execute(
+            select(query_col, func.count().label("count"))
+            .where(SearchLog.created_at >= since, *extra_conditions)
+            .group_by(query_col)
+            .order_by(func.count().desc())
+            .limit(10)
+        )
+        return [{"query": row[0], "count": row[1]} for row in rows.all()]
+
+    total = await db.scalar(
+        select(func.count()).select_from(SearchLog).where(SearchLog.created_at >= since)
+    )
+
+    return {
+        "days": days,
+        "total": int(total or 0),
+        "top": await group_queries([]),
+        "zero_results": await group_queries([SearchLog.result_count == 0]),
+    }
+
+
 # ========== 评论相关 CRUD ==========
 
 
@@ -754,14 +790,23 @@ async def get_popular_posts(
         include_scheduled: 是否包含定时发布的文章
 
     Returns:
-        List[BlogPost]: 按阅读量降序排列的文章列表
+        List[BlogPost]: 按热度（阅读量 + 点赞数 × 5）降序排列的文章列表
     """
     now = utc_now()
+
+    # 热度 = 阅读量 + 点赞数 × 5；权重先固定，需要按数据调时再抽到设置
+    like_counts = (
+        select(PostLike.post_id.label("post_id"), func.count().label("like_count"))
+        .group_by(PostLike.post_id)
+        .subquery()
+    )
+    hot_score = BlogPost.view_count + func.coalesce(like_counts.c.like_count, 0) * 5
 
     sql = (
         select(BlogPost)
         .options(defer(BlogPost.content))
-        .order_by(BlogPost.view_count.desc())
+        .outerjoin(like_counts, like_counts.c.post_id == BlogPost.id)
+        .order_by(hot_score.desc(), BlogPost.date.desc())
     )
 
     # 非管理员模式下，过滤草稿与定时未发布文章

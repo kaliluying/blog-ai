@@ -97,7 +97,7 @@
                   <span class="article-views">{{ post.view_count || 0 }} 次阅读</span>
                   <!-- 点赞 -->
                   <button
-                    class="like-btn"
+                    class="meta-btn"
                     :class="{ liked }"
                     :disabled="likePending"
                     :aria-pressed="liked"
@@ -106,6 +106,17 @@
                   >
                     <span class="like-icon" aria-hidden="true">{{ liked ? '♥' : '♡' }}</span>
                     <span>{{ likeCount }}</span>
+                  </button>
+                  <!-- 下载 Markdown -->
+                  <button
+                    class="meta-btn"
+                    type="button"
+                    title="下载本文 Markdown"
+                    aria-label="下载本文 Markdown"
+                    @click="handleDownloadMarkdown"
+                  >
+                    <span aria-hidden="true">⤓</span>
+                    <span>下载</span>
                   </button>
                   <!-- 预计阅读时间 -->
                   <span class="article-reading-time">约 {{ readingTimeMinutes }} 分钟读完</span>
@@ -680,6 +691,33 @@ const handleToggleLike = async () => {
   }
 }
 
+/**
+ * 下载当前文章为 Markdown 文件（带简单 frontmatter）
+ */
+const handleDownloadMarkdown = () => {
+  const p = post.value
+  if (!p) return
+  const frontmatter = [
+    '---',
+    `title: "${(p.title || '').replace(/"/g, '\\"')}"`,
+    `date: ${(p.date || '').slice(0, 10)}`,
+    (p.tags || []).length ? `tags: [${p.tags.join(', ')}]` : '',
+    '---',
+    '',
+  ]
+    .filter((line) => line !== '')
+    .join('\n')
+  const blob = new Blob([frontmatter + (p.content || '')], {
+    type: 'text/markdown;charset=utf-8',
+  })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${(p.title || 'article').replace(/[\\/:*?"<>|]/g, '-')}.md`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
 // ========== 生命周期 ==========
 
 // 组件挂载时获取文章
@@ -838,7 +876,7 @@ onUnmounted(() => {
   font-size: 0.9rem;
 }
 
-.like-btn {
+.meta-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -852,21 +890,21 @@ onUnmounted(() => {
   transition: color 0.2s, border-color 0.2s, transform 0.15s;
 }
 
-.like-btn:hover:not(:disabled) {
+.meta-btn:hover:not(:disabled) {
   color: #e25563;
   border-color: #e25563;
 }
 
-.like-btn:active:not(:disabled) {
+.meta-btn:active:not(:disabled) {
   transform: scale(0.94);
 }
 
-.like-btn.liked {
+.meta-btn.liked {
   color: #e25563;
   border-color: #e25563;
 }
 
-.like-btn:disabled {
+.meta-btn:disabled {
   opacity: 0.6;
   cursor: wait;
 }

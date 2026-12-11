@@ -201,6 +201,24 @@ export interface MonthlyPostStats {
 }
 
 /**
+ * 搜索热词统计条目
+ */
+export interface SearchKeywordStat {
+  query: string
+  count: number
+}
+
+/**
+ * 搜索洞察数据
+ */
+export interface SearchStats {
+  days: number
+  total: number
+  top: SearchKeywordStat[]
+  zero_results: SearchKeywordStat[]
+}
+
+/**
  * 管理后台评论类型（含文章标题）
  */
 export interface AdminComment {

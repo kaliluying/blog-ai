@@ -23,6 +23,7 @@ import type {
   LikeResponse,
   AdminLoginResponse,
   DashboardStats,
+  SearchStats,
   AdminComment,
   AdminCommentsResponse,
   AdjacentPostsResponse,
@@ -346,6 +347,14 @@ export const adminApi = {
    */
   getStats: async (): Promise<DashboardStats> => {
     return api.get('/api/admin/stats')
+  },
+
+  /**
+   * 获取搜索洞察（热词与零结果词）
+   * @param days 统计最近天数，默认 30
+   */
+  getSearchStats: async (days: number = 30): Promise<SearchStats> => {
+    return api.get('/api/admin/search-stats', { params: { days } })
   },
 
   /**

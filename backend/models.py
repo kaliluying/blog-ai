@@ -168,3 +168,16 @@ class PostLike(Base):
     post_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     ip: Mapped[str] = mapped_column(String(45), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class SearchLog(Base):
+    """搜索日志（用于搜索洞察：热词与零结果统计）"""
+
+    __tablename__ = "search_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    query: Mapped[str] = mapped_column(String(200), nullable=False)
+    result_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False, index=True
+    )

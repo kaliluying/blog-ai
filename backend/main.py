@@ -80,6 +80,8 @@ from crud import (
     get_all_posts_for_export,
     get_adjacent_posts,
     search_posts,
+    log_search,
+    get_search_stats,
     get_comments_by_post,
     get_comment_replies,
     get_all_post_comments,
@@ -630,6 +632,12 @@ async def search_articles(
     posts = await search_posts(
         db, query=q, skip=skip, limit=limit, include_scheduled=include_scheduled
     )
+    # 只记录首屏搜索，写入失败不影响搜索结果
+    if q.strip() and skip == 0:
+        try:
+            await log_search(db, q.strip()[:200], len(posts))
+        except Exception:
+            await db.rollback()
     return [{**post_to_summary_dict(p), "score": score} for p, score in posts]
 
 
@@ -1391,6 +1399,20 @@ async def get_admin_stats(
     monthly_posts = await get_monthly_posts_stats(db, months=6)
 
     return {**stats, "monthly_posts": monthly_posts}
+
+
+@app.get("/api/admin/search-stats")
+async def get_admin_search_stats(
+    request: Request,
+    days: int = Query(30, ge=1, le=365),
+    db: AsyncSession = Depends(get_db),
+):
+    """搜索洞察：最近 N 天的热词与零结果词
+
+    Requires Admin Authentication
+    """
+    await get_current_admin(request)
+    return await get_search_stats(db, days=days)
 
 
 @app.get("/api/admin/comments")
