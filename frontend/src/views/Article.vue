@@ -20,6 +20,23 @@
       aria-hidden="true"
     ></div>
 
+    <!-- 图片放大预览 -->
+    <Teleport to="body">
+      <div
+        v-if="zoomSrc"
+        class="image-zoom"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="zoomAlt || '图片预览'"
+        @click="closeZoom"
+      >
+        <button type="button" class="image-zoom-close" aria-label="关闭预览" @click.stop="closeZoom">
+          ×
+        </button>
+        <img :src="zoomSrc" :alt="zoomAlt" @click.stop />
+      </div>
+    </Teleport>
+
     <!-- 手绘风格背景 -->
     <HandDrawnBackground />
 
@@ -104,6 +121,18 @@
               <div class="article-content markdown-body" ref="contentRef" v-html="safeContent"></div>
             </HandDrawnCard>
 
+            <!-- 版权声明 -->
+            <aside class="post-copyright" aria-label="版权声明">
+              <p class="copyright-line">
+                <strong>{{ authorName }}</strong> · 发表于 {{ formatDate(post.date) }}
+              </p>
+              <p class="copyright-line">
+                本文链接：
+                <a :href="articleUrl" rel="noopener">{{ articleUrl }}</a>
+              </p>
+              <p class="copyright-note">版权协议：CC BY-NC-SA 4.0 · 转载请注明作者与出处</p>
+            </aside>
+
             <!-- 上一篇 / 下一篇导航 -->
             <nav v-if="adjacentPosts.prev || adjacentPosts.next" class="adjacent-nav" aria-label="上下篇导航">
               <div
@@ -187,6 +216,7 @@ import { navigateBack } from '@/utils/navigation'
 
 // 导入博客 Store（用于记录浏览）
 import { useBlogStore } from '@/stores/blog'
+import { useSiteSettingsStore } from '@/stores/settings'
 
 // 导入评论组件
 import CommentSection from '@/components/CommentSection.vue'
@@ -231,8 +261,43 @@ const { setupCopyButtons, cleanupCopyButtons } = useCodeCopy()
 // 文章内容区域的 DOM 引用
 const contentRef = ref<HTMLElement | null>(null)
 
+// 站点配置（作者名用于版权声明）
+const siteSettingsStore = useSiteSettingsStore()
+const authorName = computed(() => siteSettingsStore.settings.author_name || '博主')
+
+// 图片放大预览
+const zoomSrc = ref<string | null>(null)
+const zoomAlt = ref('')
+
+const closeZoom = () => {
+  zoomSrc.value = null
+}
+
+const handleContentClick = (event: MouseEvent) => {
+  const target = event.target as HTMLElement
+  if (target.tagName !== 'IMG' || !target.closest('.article-content')) return
+  // 图片在链接内时保留跳转行为
+  if (target.closest('a')) return
+  const el = target as HTMLImageElement
+  const src = el.currentSrc || el.src || el.dataset.src
+  if (!src) return
+  zoomSrc.value = src
+  zoomAlt.value = el.alt || ''
+}
+
+const handleZoomKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape') closeZoom()
+}
+
+watch(zoomSrc, (value) => {
+  document.body.style.overflow = value ? 'hidden' : ''
+})
+
 // 从路由参数获取文章 ID（转为数字类型）
 const postId = computed(() => Number(route.params.id))
+
+// 文章规范链接（版权声明用）
+const articleUrl = computed(() => `https://blog.gmlhub.top/article/${postId.value}`)
 
 // 文章数据（可为 null）
 const post = ref<BlogPost | null>(null)
@@ -581,6 +646,9 @@ const safeContent = computed(() => {
 // 组件挂载时获取文章
 onMounted(async () => {
   window.addEventListener('scroll', updateReadingProgress, { passive: true })
+  document.addEventListener('click', handleContentClick)
+  document.addEventListener('keydown', handleZoomKeydown)
+  siteSettingsStore.fetchPublicSettings()
   await fetchPost()  // fetchPost 内部会调用 recordView
   updateReadingProgress()
 })
@@ -602,6 +670,9 @@ watch(() => route.params.id, async () => {
 // 组件卸载时清理，防止内存泄漏并恢复页面标题
 onUnmounted(() => {
   window.removeEventListener('scroll', updateReadingProgress)
+  document.removeEventListener('click', handleContentClick)
+  document.removeEventListener('keydown', handleZoomKeydown)
+  document.body.style.overflow = ''
   if (contentRef.value) {
     cleanupCopyButtons(contentRef.value)
   }
@@ -1016,6 +1087,76 @@ onUnmounted(() => {
   .article-content :deep(img) {
     border-radius: 6px;
   }
+}
+
+/* ========== 图片放大预览 ========== */
+.image-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(18, 22, 31, 0.85);
+  cursor: zoom-out;
+}
+
+.image-zoom img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+
+.image-zoom-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 40px;
+  height: 40px;
+  font-size: 1.5rem;
+  line-height: 1;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.15);
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.image-zoom-close:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.article-content :deep(img) {
+  cursor: zoom-in;
+}
+
+/* ========== 版权声明 ========== */
+.post-copyright {
+  margin-top: 20px;
+  padding: 16px 20px;
+  font-size: 0.85rem;
+  line-height: 1.8;
+  color: var(--text-secondary);
+  background: var(--bg-secondary, rgba(0, 0, 0, 0.02));
+  border: 1.5px solid var(--border-color, rgba(0, 0, 0, 0.12));
+  border-radius: 6px;
+  transform: rotate(-0.15deg);
+}
+
+.post-copyright p {
+  margin: 0;
+}
+
+.post-copyright a {
+  color: var(--accent-color, #ff6b6b);
+  word-break: break-all;
+}
+
+.copyright-note {
+  opacity: 0.75;
 }
 
 /* ========== 超小屏幕 ========== */

@@ -26,7 +26,7 @@
         <section class="hero-section">
           <div class="hero-banner">
             <h1 class="hero-title">{{ siteBannerTitle }}</h1>
-            <p class="hero-subtitle">{{ siteBannerSubtitle }}</p>
+            <p class="hero-subtitle" :aria-label="siteBannerSubtitle">{{ typedText }}<span class="typed-cursor" aria-hidden="true">|</span></p>
             <HandDrawnDivider class="hero-divider" />
           </div>
         </section>
@@ -167,6 +167,29 @@
         <!-- 4. 热门文章卡片 -->
         <PopularPosts />
 
+        <!-- 5. 近期文章 -->
+        <HandDrawnCard class="info-card">
+          <SidebarCardTitle icon="bookmark">近期文章</SidebarCardTitle>
+          <ul v-if="recentPosts.length" class="recent-list">
+            <li v-for="item in recentPosts" :key="item.id" class="recent-item">
+              <router-link :to="`/article/${item.id}`" class="recent-link">{{ item.title }}</router-link>
+              <span class="recent-date">{{ formatDate(item.date) }}</span>
+            </li>
+          </ul>
+          <p v-else class="notice-text">暂无文章</p>
+        </HandDrawnCard>
+
+        <!-- 6. 站点信息 -->
+        <HandDrawnCard class="info-card">
+          <SidebarCardTitle>站点信息</SidebarCardTitle>
+          <dl class="site-stats">
+            <div class="stat-row"><dt>文章数目</dt><dd>{{ siteStats.posts }}</dd></div>
+            <div class="stat-row"><dt>标签数量</dt><dd>{{ siteStats.tags }}</dd></div>
+            <div class="stat-row"><dt>总浏览量</dt><dd>{{ siteStats.views }}</dd></div>
+            <div class="stat-row"><dt>最后更新</dt><dd>{{ siteStats.updated || '—' }}</dd></div>
+          </dl>
+        </HandDrawnCard>
+
       </aside>
     </div>
   </div>
@@ -178,7 +201,7 @@ defineOptions({
 })
 
 // 从 vue 导入 Composition API 工具
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 
 // 从 vue-router 导入路由功能
 import { useRouter } from 'vue-router'
@@ -189,7 +212,7 @@ import { useSiteSettingsStore } from '@/stores/settings'
 import { blogApi } from '@/api'
 
 // 从 types 导入类型定义
-import type { BlogPost } from '@/types'
+import type { BlogPost, BlogPostListItem } from '@/types'
 
 // 分页配置
 const POSTS_PER_PAGE = 10
@@ -224,6 +247,63 @@ const siteBannerSubtitle = computed(
   () => siteSettings.value.site_subtitle || '记录想法，分享技术，热爱生活'
 )
 
+// ========== 首页横幅打字效果 ==========
+
+// 轮播标语，在站点副标题后循环
+const TYPED_LINES = ['专注于一个领域，你也会成为行业大佬']
+const typedText = ref(siteBannerSubtitle.value)
+let typedTimer: ReturnType<typeof setTimeout> | undefined
+
+const startTyping = () => {
+  const lines = [siteBannerSubtitle.value, ...TYPED_LINES].filter(Boolean)
+  // 只嬉屏或减少动效时不做轮播
+  if (lines.length < 2 || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+
+  let index = 0
+  let char = lines[0]!.length
+  let deleting = true
+
+  const step = () => {
+    const line = lines[index]!
+    char = deleting ? char - 1 : char + 1
+    typedText.value = line.slice(0, char)
+
+    let delay = deleting ? 45 : 120
+    if (!deleting && char === line.length) {
+      deleting = true
+      delay = 1800
+    } else if (deleting && char === 0) {
+      deleting = false
+      index = (index + 1) % lines.length
+      delay = 400
+    }
+    typedTimer = setTimeout(step, delay)
+  }
+
+  step()
+}
+
+// ========== 侧边栏数据 ==========
+
+const recentPosts = ref<BlogPostListItem[]>([])
+const siteStats = ref({ posts: 0, tags: 0, views: 0, updated: '' })
+
+const loadSidebarData = async () => {
+  try {
+    const [all, tags] = await Promise.all([blogApi.getPosts(0, 100), blogApi.getTags()])
+    recentPosts.value = all.slice(0, 5)
+    const latest = all.reduce((m, p) => (p.updated_at > m ? p.updated_at : m), '')
+    siteStats.value = {
+      posts: all.length,
+      tags: tags.length,
+      views: all.reduce((sum, p) => sum + (p.view_count || 0), 0),
+      updated: latest ? formatDate(latest) : ''
+    }
+  } catch (err) {
+    console.error('[sidebar] 加载失败', err)
+  }
+}
+
 // ========== 生命周期 ==========
 
 /**
@@ -231,6 +311,8 @@ const siteBannerSubtitle = computed(
  */
 onMounted(async () => {
   await siteSettingsStore.fetchPublicSettings?.()
+  startTyping()
+  loadSidebarData()
   const configuredSize = Number(siteSettings.value.posts_per_page)
   const initialSize =
     Number.isFinite(configuredSize) && configuredSize >= 1 && configuredSize <= 50
@@ -248,6 +330,10 @@ onMounted(async () => {
   } catch {
     // 回退到当前页文章提取的标签
   }
+})
+
+onUnmounted(() => {
+  clearTimeout(typedTimer)
 })
 
 /**
@@ -596,6 +682,79 @@ const goToTag = (tag: string) => {
 
 .tag-item:hover {
   transform: scale(1.1) rotate(-2deg);
+}
+
+/* 横幅打字光标 */
+.typed-cursor {
+  margin-left: 2px;
+  animation: typed-blink 1s steps(1) infinite;
+}
+
+@keyframes typed-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* 近期文章 */
+.recent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.recent-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--border-color);
+}
+
+.recent-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.recent-link {
+  min-width: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.recent-date {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.recent-link:hover {
+  color: var(--accent-color, #ff6b6b);
+}
+
+/* 站点信息 */
+.site-stats {
+  margin: 0;
+}
+
+.stat-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 0;
+  font-size: 0.9rem;
+}
+
+.stat-row dt {
+  color: var(--text-secondary);
+}
+
+.stat-row dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 /* 响应式：小屏幕将侧边栏排到文章列表下方，保留标签云与热门文章 */
