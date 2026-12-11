@@ -414,6 +414,19 @@ export const adminApi = {
   exportPostsZip: async (): Promise<Blob> => {
     return api.get('/api/admin/export', { responseType: 'blob' })
   },
+
+  /**
+   * 上传文章配图到 OSS，返回图片 URL
+   */
+  uploadImage: async (file: File): Promise<string> => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = (await api.post('/api/admin/upload-image', form, {
+      // 覆盖实例默认的 application/json，让浏览器自己补 multipart 边界
+      headers: { 'Content-Type': 'multipart/form-data' }
+    })) as { url: string }
+    return res.url
+  },
 }
 
 // ========== 设置 API ==========

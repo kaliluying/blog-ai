@@ -27,16 +27,18 @@ from datetime import datetime, timezone
 from email.utils import format_datetime
 from ipaddress import ip_address, ip_network, AddressValueError
 from typing import Any, List
+from uuid import uuid4
 from xml.sax.saxutils import escape as xml_escape
 
 # 第三方库导入
-from fastapi import FastAPI, Depends, HTTPException, status, Request, Query, Response
+from fastapi import FastAPI, Depends, HTTPException, status, Request, Query, Response, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 import dotenv
 
@@ -1529,6 +1531,73 @@ async def update_setting(
     return SettingItem(
         key=setting.key, value=setting.value, description=setting.description
     )
+
+
+# ========== 图片上传（阿里云 OSS） ==========
+
+OSS_BUCKET = os.getenv("OSS_BUCKET", "gmlblog")
+OSS_ENDPOINT = os.getenv("OSS_ENDPOINT", "oss-cn-hangzhou.aliyuncs.com")
+OSS_PUBLIC_BASE = os.getenv("OSS_PUBLIC_BASE", "").rstrip("/")
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+ALLOWED_IMAGE_TYPES = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+    "image/webp": "webp",
+}
+
+
+def _put_to_oss(key: str, data: bytes, content_type: str) -> str:
+    """上传到 OSS 并返回可访问 URL（oss2 为同步库，调用方需放进线程池）"""
+    import oss2
+
+    auth = oss2.Auth(os.environ["OSS_ACCESS_KEY_ID"], os.environ["OSS_ACCESS_KEY_SECRET"])
+    bucket = oss2.Bucket(auth, f"https://{OSS_ENDPOINT}", OSS_BUCKET)
+    bucket.put_object(key, data, headers={"Content-Type": content_type})
+    base = OSS_PUBLIC_BASE or f"https://{OSS_BUCKET}.{OSS_ENDPOINT}"
+    return f"{base}/{key}"
+
+
+@app.post("/api/admin/upload-image")
+async def upload_image(request: Request, file: UploadFile = File(...)):
+    """
+    上传文章配图到阿里云 OSS
+
+    Returns:
+        {"url": "https://..."}
+
+    Requires Admin Authentication
+    """
+    await get_current_admin(request)
+
+    ext = ALLOWED_IMAGE_TYPES.get(file.content_type or "")
+    if not ext:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="仅支持 jpg/png/gif/webp 图片",
+        )
+
+    data = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="图片不能超过 5MB"
+        )
+
+    if not os.getenv("OSS_ACCESS_KEY_ID") or not os.getenv("OSS_ACCESS_KEY_SECRET"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="服务端未配置 OSS 凭据（OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET）",
+        )
+
+    key = f"img/{datetime.now(timezone.utc):%Y%m}/{uuid4().hex[:12]}.{ext}"
+    try:
+        url = await run_in_threadpool(_put_to_oss, key, data, file.content_type)
+    except Exception as exc:  # noqa: BLE001 - OSS 异常类型不受控，统一转 502
+        logging.getLogger(__name__).error("OSS 上传失败: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="图片上传失败，请稍后重试"
+        )
+    return {"url": url}
 
 
 # ========== SEO 路由 ==========

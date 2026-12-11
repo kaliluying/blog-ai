@@ -115,9 +115,34 @@
                   size="small" class="split-tab-btn">
                   分栏预览
                 </n-button>
+                <input
+                  ref="fileInputRef"
+                  type="file"
+                  accept="image/jpeg,image/png,image/gif,image/webp"
+                  class="hidden-file-input"
+                  @change="handleImagePick"
+                />
+                <n-button
+                  size="small"
+                  class="upload-btn"
+                  :loading="uploadingImage"
+                  :disabled="editorMode === 'preview'"
+                  @click="fileInputRef?.click()"
+                >
+                  插入图片
+                </n-button>
               </div>
 
-              <div :class="['editor-body', `mode-${editorMode}`]">
+              <div
+                ref="editorBodyRef"
+                :class="['editor-body', `mode-${editorMode}`, { dragging: isDragging }]"
+                @paste="handlePaste"
+                @dragenter.prevent="onDragEnter"
+                @dragleave="onDragLeave"
+                @dragover.prevent
+                @drop.prevent="handleDrop"
+              >
+                <div v-if="isDragging" class="drop-hint" aria-hidden="true">松开上传图片</div>
                 <!-- 编辑框 -->
                 <n-input
                   v-if="editorMode === 'edit' || editorMode === 'split'"
@@ -157,7 +182,7 @@
 
 <script setup lang="ts">
 // 从 vue 导入 Composition API 工具
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch, nextTick } from 'vue'
 
 // 从 VueUse 导入防抖函数
 import { useDebounceFn } from '@vueuse/core'
@@ -182,7 +207,7 @@ import HandDrawnDivider from '@/components/HandDrawnDivider.vue'
 import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
 
 // 导入 API 和工具函数
-import { blogApi } from '@/api'
+import { blogApi, adminApi } from '@/api'
 import type { BlogPostCreate } from '@/types'
 import { renderMarkdownSafe } from '@/utils/markdown'
 import { navigateBack } from '@/utils/navigation'
@@ -241,6 +266,91 @@ const submitting = ref(false)
 
 // 编辑器模式：'edit' | 'preview' | 'split'
 const editorMode = ref<'edit' | 'preview' | 'split'>('split')
+
+// 图片上传
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const editorBodyRef = ref<HTMLElement | null>(null)
+const uploadingImage = ref(false)
+
+/** 在光标处插入 Markdown（光标不可用时追加到末尾） */
+const insertAtCursor = (text: string) => {
+  const textarea = editorBodyRef.value?.querySelector('textarea')
+  const content = formData.value.content
+  if (!textarea) {
+    formData.value.content = `${content}\n${text}\n`
+    return
+  }
+  const start = textarea.selectionStart ?? content.length
+  const end = textarea.selectionEnd ?? start
+  formData.value.content = content.slice(0, start) + text + content.slice(end)
+  nextTick(() => {
+    textarea.focus()
+    const pos = start + text.length
+    textarea.setSelectionRange(pos, pos)
+  })
+}
+
+const handleImagePick = (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) uploadAndInsert(file)
+}
+
+const uploadAndInsert = async (file: File) => {
+  if (!/^image\/(jpeg|png|gif|webp)$/.test(file.type)) {
+    message.error('仅支持 jpg/png/gif/webp 图片')
+    return
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    message.error('图片不能超过 5MB')
+    return
+  }
+  uploadingImage.value = true
+  try {
+    const url = await adminApi.uploadImage(file)
+    // 粘贴/拖入的图往往叫 image.png，用「图片」当 alt 更有意义
+    const alt = /^image(\.|$)/.test(file.name) ? '图片' : file.name.replace(/\.[^.]+$/, '')
+    insertAtCursor(`![${alt}](${url})`)
+    message.success('图片已上传')
+  } catch {
+    message.error('图片上传失败')
+  } finally {
+    uploadingImage.value = false
+  }
+}
+
+const handlePaste = (event: ClipboardEvent) => {
+  const item = Array.from(event.clipboardData?.items || []).find(
+    (i) => i.kind === 'file' && i.type.startsWith('image/')
+  )
+  const file = item?.getAsFile()
+  if (!file) return
+  event.preventDefault()
+  uploadAndInsert(file)
+}
+
+const handleDrop = (event: DragEvent) => {
+  dragDepth.value = 0
+  const file = Array.from(event.dataTransfer?.files || []).find((f) =>
+    f.type.startsWith('image/')
+  )
+  if (!file) return
+  uploadAndInsert(file)
+}
+
+// 用计数器避免掠过子元素时 dragleave 误销高亮
+const dragDepth = ref(0)
+const isDragging = computed(() => dragDepth.value > 0)
+
+const onDragEnter = (event: DragEvent) => {
+  if (!event.dataTransfer?.types?.includes('Files')) return
+  dragDepth.value += 1
+}
+
+const onDragLeave = () => {
+  if (dragDepth.value > 0) dragDepth.value -= 1
+}
 const currentStatus = ref<'draft' | 'published'>('published')
 
 interface LocalDraftPayload {
@@ -669,9 +779,36 @@ onMounted(async () => {
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.hidden-file-input {
+  display: none;
+}
+
+.upload-btn {
+  margin-left: auto;
+}
+
 .editor-body.mode-split {
   display: grid;
   grid-template-columns: 1fr 1fr;
+}
+
+.editor-body {
+  position: relative;
+}
+
+.drop-hint {
+  position: absolute;
+  inset: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent-color, #ff6b6b);
+  border-radius: 8px;
+  background: var(--bg-overlay, rgba(255, 107, 107, 0.08));
+  color: var(--accent-color, #ff6b6b);
+  font-size: 0.95rem;
+  pointer-events: none;
+  z-index: 5;
 }
 
 .editor-body.mode-split .markdown-preview {

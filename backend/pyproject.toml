@@ -17,6 +17,7 @@ dependencies = [
     "python-jose[cryptography]>=3.3.0",
     "python-multipart>=0.0.21",
     "alembic>=1.18.0",
+    "oss2>=2.19.1",
 ]
 
 [project.optional-dependencies]
