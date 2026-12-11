@@ -80,7 +80,8 @@ const processImage = (_: string, alt: string, url: string): string => {
   if (!safeUrl) {
     return escapeHtml(alt || '')
   }
-  return `<img src="${safeUrl}" alt="${escapeHtml(alt)}" loading="lazy">`
+  // 不少图床按 Referer 防盗链，带上本站地址就 403，只能不带 Referer
+  return `<img src="${safeUrl}" alt="${escapeHtml(alt)}" loading="lazy" referrerpolicy="no-referrer">`
 }
 
 const parseInlineMarkdown = (raw: string): string => {
@@ -322,7 +323,7 @@ const ALLOWED_TAGS = [
   'a', 'img',
 ]
 
-const SAFE_ALLOWED_ATTR = ['href', 'target', 'class', 'rel', 'src', 'alt', 'title', 'loading', 'aria-hidden']
+const SAFE_ALLOWED_ATTR = ['href', 'target', 'class', 'rel', 'src', 'alt', 'title', 'loading', 'aria-hidden', 'referrerpolicy']
 const CODE_ALLOWED_ATTR = [...SAFE_ALLOWED_ATTR, 'data-code', 'data-src']
 
 export const renderMarkdownSafe = (text: string): string => {
