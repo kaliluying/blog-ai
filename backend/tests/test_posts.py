@@ -202,3 +202,42 @@ async def test_list_posts_include_scheduled_requires_admin(client):
 async def test_search_include_scheduled_requires_admin(client):
     response = await client.get("/api/search?q=test&include_scheduled=true")
     assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_toggle_post_like(client):
+    """测试点赞与取消点赞（同一 IP 只计一次）"""
+    token = await get_admin_token(client)
+
+    create_response = await client.post(
+        "/api/posts",
+        json={
+            "title": "点赞测试文章",
+            "excerpt": "测试点赞",
+            "content": "测试点赞内容",
+            "tags": ["测试"],
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    post_id = create_response.json()["id"]
+
+    response = await client.get(f"/api/posts/{post_id}/likes")
+    assert response.status_code == 200
+    assert response.json() == {"liked": False, "count": 0}
+
+    response = await client.post(f"/api/posts/{post_id}/like")
+    assert response.status_code == 200
+    assert response.json() == {"liked": True, "count": 1}
+
+    response = await client.get(f"/api/posts/{post_id}/likes")
+    assert response.json() == {"liked": True, "count": 1}
+
+    response = await client.post(f"/api/posts/{post_id}/like")
+    assert response.json() == {"liked": False, "count": 0}
+
+
+@pytest.mark.asyncio
+async def test_like_nonexistent_post(client):
+    """测试对不存在文章点赞返回 404"""
+    response = await client.post("/api/posts/999/like")
+    assert response.status_code == 404

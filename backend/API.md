@@ -154,6 +154,22 @@
 }
 ```
 
+#### GET `/api/posts/{post_id}/likes`
+
+- 响应：当前 IP 的点赞状态与总数
+
+```json
+{
+  "liked": true,
+  "count": 12
+}
+```
+
+#### POST `/api/posts/{post_id}/like`
+
+- 说明：点赞/取消点赞切换，同一 IP 对同一文章只保留一次
+- 响应：切换后的状态与总数（同上）
+
 #### POST `/api/posts/check-title`（管理员）
 
 - 请求体：
@@ -203,6 +219,7 @@
   - `skip` (int, default 0)
   - `limit` (int, default 50)
   - `include_scheduled` (bool, default false；为 true 时需管理员)
+- 说明：PostgreSQL 下按 pg_trgm 相似度排序（标题权重 > 摘要 > 正文），`score` 字段为相似度分数
 - 响应：`SearchResult[]`
 
 ---

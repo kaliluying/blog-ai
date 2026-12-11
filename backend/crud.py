@@ -22,10 +22,11 @@ from typing import cast as typing_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, text, func, cast, delete
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 
 # 内部模块导入
-from models import BlogPost, Comment, PostViewIP, SiteSettings
+from models import BlogPost, Comment, PostLike, PostViewIP, SiteSettings
 from schemas import BlogPostCreate, BlogPostUpdate
 from utils.time import utc_now
 
@@ -284,6 +285,7 @@ async def delete_post(db: AsyncSession, post_id: int) -> bool:
 
     await db.execute(delete(Comment).where(Comment.post_id == post_id))
     await db.execute(delete(PostViewIP).where(PostViewIP.post_id == post_id))
+    await db.execute(delete(PostLike).where(PostLike.post_id == post_id))
     await db.delete(db_post)
     await db.commit()
 
@@ -296,6 +298,7 @@ async def batch_delete_posts(db: AsyncSession, post_ids: list[int]) -> int:
         return 0
     await db.execute(delete(Comment).where(Comment.post_id.in_(post_ids)))
     await db.execute(delete(PostViewIP).where(PostViewIP.post_id.in_(post_ids)))
+    await db.execute(delete(PostLike).where(PostLike.post_id.in_(post_ids)))
     result = await db.execute(delete(BlogPost).where(BlogPost.id.in_(post_ids)))
     await db.commit()
     return getattr(result, "rowcount", 0) or 0
@@ -379,11 +382,11 @@ async def search_posts(
     skip: int = 0,
     limit: int = 100,
     include_scheduled: bool = False,
-) -> list[BlogPost]:
+) -> list[tuple[BlogPost, float | None]]:
     """
     搜索文章
 
-    在标题和内容中搜索关键词。
+    在标题、摘要和内容中搜索关键词，PostgreSQL 下按三元组相似度排序。
     默认只返回已发布的文章。
 
     Args:
@@ -394,32 +397,45 @@ async def search_posts(
         include_scheduled: 是否包含定时发布的文章
 
     Returns:
-        List[BlogPost]: 匹配的文章列表
+        list[tuple[BlogPost, float | None]]: (文章, 相似度分数) 列表，非 PostgreSQL 时分数为 None
     """
     now = utc_now()
+    bind = db.get_bind()
+    is_postgres = bind is not None and bind.dialect.name == "postgresql"
 
-    # 使用 ILIKE 进行大小写不敏感搜索
+    # 使用 ILIKE 进行大小写不敏感搜索（PostgreSQL 下由 pg_trgm GIN 索引加速）
     search_pattern = f"%{query}%"
-    sql = (
-        select(BlogPost)
-        .options(defer(BlogPost.content))
-        .where(
-            or_(
-                BlogPost.title.ilike(search_pattern),
-                BlogPost.content.ilike(search_pattern),
-                BlogPost.excerpt.ilike(search_pattern),
-            )
-        )
+    conditions = or_(
+        BlogPost.title.ilike(search_pattern),
+        BlogPost.content.ilike(search_pattern),
+        BlogPost.excerpt.ilike(search_pattern),
     )
+
+    score = None
+    if is_postgres:
+        # 标题权重最高，摘要次之，正文最低
+        score = func.greatest(
+            func.similarity(BlogPost.title, query) * 2.0,
+            func.similarity(BlogPost.excerpt, query),
+            func.similarity(BlogPost.content, query) * 0.5,
+        ).label("score")
+        sql = select(BlogPost, score).options(defer(BlogPost.content)).where(conditions)
+    else:
+        sql = select(BlogPost).options(defer(BlogPost.content)).where(conditions)
 
     # 非管理员模式下，过滤草稿与定时未发布文章
     if not include_scheduled:
         sql = sql.where(BlogPost.status == "published", BlogPost.date <= now)
 
+    if score is not None:
+        sql = sql.order_by(score.desc(), BlogPost.date.desc())
+        result = await db.execute(sql.offset(skip).limit(limit))
+        return [(row[0], row[1]) for row in result.all()]
+
     result = await db.execute(
         sql.order_by(BlogPost.date.desc()).offset(skip).limit(limit)
     )
-    return list(result.scalars().all())
+    return [(post, None) for post in result.scalars().all()]
 
 
 # ========== 评论相关 CRUD ==========
@@ -683,6 +699,47 @@ async def record_post_view(db: AsyncSession, post_id: int, ip: str) -> bool:
 
     _ = await increment_post_view(db, post_id)
     return True
+
+
+async def get_post_like_count(db: AsyncSession, post_id: int) -> int:
+    """获取文章点赞数"""
+    result = await db.execute(
+        select(func.count()).select_from(PostLike).where(PostLike.post_id == post_id)
+    )
+    return result.scalar_one() or 0
+
+
+async def get_post_like_status(db: AsyncSession, post_id: int, ip: str) -> tuple[bool, int]:
+    """获取当前 IP 是否已点赞及点赞总数"""
+    result = await db.execute(
+        select(PostLike.id).where(PostLike.post_id == post_id, PostLike.ip == ip)
+    )
+    liked = result.scalar_one_or_none() is not None
+    return liked, await get_post_like_count(db, post_id)
+
+
+async def toggle_post_like(db: AsyncSession, post_id: int, ip: str) -> tuple[bool, int]:
+    """切换当前 IP 对文章的点赞状态"""
+    result = await db.execute(
+        select(PostLike).where(PostLike.post_id == post_id, PostLike.ip == ip)
+    )
+    existing = result.scalar_one_or_none()
+
+    if existing is not None:
+        await db.delete(existing)
+        liked = False
+    else:
+        db.add(PostLike(post_id=post_id, ip=ip))
+        liked = True
+
+    try:
+        await db.commit()
+    except IntegrityError:
+        # 并发重复点赞时唯一约束生效，回退后仍视为已点赞
+        await db.rollback()
+        liked = True
+
+    return liked, await get_post_like_count(db, post_id)
 
 
 async def get_popular_posts(

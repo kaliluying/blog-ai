@@ -159,6 +159,14 @@ export interface ViewCountResponse {
   view_count: number            // 当前阅读量
 }
 
+/**
+ * 点赞响应类型
+ */
+export interface LikeResponse {
+  liked: boolean                // 当前 IP 是否已点赞
+  count: number                 // 点赞总数
+}
+
 // ========== 管理员认证相关类型 ==========
 
 /**

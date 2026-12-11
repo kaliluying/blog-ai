@@ -156,3 +156,15 @@ class PostViewIP(Base):
     post_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     ip: Mapped[str] = mapped_column(String(45), nullable=False)
     viewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class PostLike(Base):
+    """文章点赞模型（同一 IP 对同一文章只保留一条记录）"""
+
+    __tablename__ = "post_likes"
+    __table_args__ = (UniqueConstraint("post_id", "ip", name="post_likes_post_id_ip_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    post_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    ip: Mapped[str] = mapped_column(String(45), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

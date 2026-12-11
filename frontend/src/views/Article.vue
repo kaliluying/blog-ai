@@ -95,6 +95,18 @@
                   </n-tag>
                   <!-- 阅读量 -->
                   <span class="article-views">{{ post.view_count || 0 }} 次阅读</span>
+                  <!-- 点赞 -->
+                  <button
+                    class="like-btn"
+                    :class="{ liked }"
+                    :disabled="likePending"
+                    :aria-pressed="liked"
+                    :aria-label="liked ? '取消点赞' : '点赞'"
+                    @click="handleToggleLike"
+                  >
+                    <span class="like-icon" aria-hidden="true">{{ liked ? '♥' : '♡' }}</span>
+                    <span>{{ likeCount }}</span>
+                  </button>
                   <!-- 预计阅读时间 -->
                   <span class="article-reading-time">约 {{ readingTimeMinutes }} 分钟读完</span>
                   <!-- 发布日期 -->
@@ -208,7 +220,7 @@ import HandDrawnBackground from '@/components/HandDrawnBackground.vue'
 import PageDecorations from '@/components/PageDecorations.vue'
 
 // 导入 API 和工具函数
-import { blogApi, commentApi } from '@/api'
+import { blogApi, commentApi, likeApi } from '@/api'
 import type { BlogPost, Comment, AdjacentPostsResponse } from '@/types'
 import { renderMarkdownWithCodeSafe } from '@/utils/markdown'
 import { formatDate } from '@/utils/date'
@@ -310,6 +322,11 @@ const error = ref<string | null>(null)
 
 // 评论列表
 const comments = ref<Comment[]>([])
+
+// 点赞状态
+const liked = ref(false)
+const likeCount = ref(0)
+const likePending = ref(false)
 
 // 上下篇导航
 const adjacentPosts = ref<AdjacentPostsResponse>({ prev: null, next: null })
@@ -585,12 +602,13 @@ const fetchPost = async () => {
   }
 
   try {
-    const [postResult, commentsResult, adjacentResult] = await Promise.allSettled([
+    const [postResult, commentsResult, adjacentResult, likesResult] = await Promise.allSettled([
       cachedPost
         ? Promise.resolve(cachedPost)
         : (blogStore.loadPostDetail ? blogStore.loadPostDetail(currentPostId) : blogApi.getPost(currentPostId)),
       commentApi.getComments(currentPostId, commentSortOrder.value),
       blogApi.getAdjacentPosts(currentPostId),
+      likeApi.getLikes(currentPostId),
     ])
 
     if (postResult.status === 'rejected') {
@@ -600,6 +618,10 @@ const fetchPost = async () => {
     comments.value = commentsResult.status === 'fulfilled' ? commentsResult.value : []
     adjacentPosts.value =
       adjacentResult.status === 'fulfilled' ? adjacentResult.value : { prev: null, next: null }
+    if (likesResult.status === 'fulfilled') {
+      liked.value = likesResult.value.liked
+      likeCount.value = likesResult.value.count
+    }
 
     if (!cachedPost) {
       post.value = postResult.value
@@ -641,6 +663,23 @@ const safeContent = computed(() => {
   return html.replace(/<img([^>]*?)\ssrc="(https?:\/\/[^"]+)"/g, '<img$1 data-src="$2"')
 })
 
+/**
+ * 点赞/取消点赞
+ */
+const handleToggleLike = async () => {
+  if (likePending.value) return
+  likePending.value = true
+  try {
+    const result = await likeApi.toggleLike(postId.value)
+    liked.value = result.liked
+    likeCount.value = result.count
+  } catch (e) {
+    console.error('点赞失败', e)
+  } finally {
+    likePending.value = false
+  }
+}
+
 // ========== 生命周期 ==========
 
 // 组件挂载时获取文章
@@ -663,6 +702,8 @@ watch(() => route.params.id, async () => {
   headings.value = []
   activeHeadingId.value = ''
   adjacentPosts.value = { prev: null, next: null }
+  liked.value = false
+  likeCount.value = 0
   post.value = null  // 先清空文章，确保触发更新
   await fetchPost()  // fetchPost 内部会调用 recordView
 })
@@ -795,6 +836,39 @@ onUnmounted(() => {
 .article-reading-time {
   color: var(--text-secondary);
   font-size: 0.9rem;
+}
+
+.like-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: color 0.2s, border-color 0.2s, transform 0.15s;
+}
+
+.like-btn:hover:not(:disabled) {
+  color: #e25563;
+  border-color: #e25563;
+}
+
+.like-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.like-btn.liked {
+  color: #e25563;
+  border-color: #e25563;
+}
+
+.like-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .mobile-toc {

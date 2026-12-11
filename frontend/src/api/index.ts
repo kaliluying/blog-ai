@@ -20,6 +20,7 @@ import type {
   ArchiveGroup,
   ArchiveYear,
   ViewCountResponse,
+  LikeResponse,
   AdminLoginResponse,
   DashboardStats,
   AdminComment,
@@ -298,6 +299,24 @@ export const viewApi = {
    */
   getPopularPosts: async (limit: number = 5): Promise<BlogPost[]> => {
     return api.get('/api/posts/popular', { params: { limit } })
+  },
+}
+
+// ========== 点赞 API ==========
+
+export const likeApi = {
+  /**
+   * 获取文章点赞数及当前 IP 的点赞状态
+   */
+  getLikes: async (postId: number): Promise<LikeResponse> => {
+    return api.get(`/api/posts/${postId}/likes`)
+  },
+
+  /**
+   * 点赞/取消点赞
+   */
+  toggleLike: async (postId: number): Promise<LikeResponse> => {
+    return api.post(`/api/posts/${postId}/like`)
   },
 }
 

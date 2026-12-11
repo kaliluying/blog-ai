@@ -89,6 +89,8 @@ from crud import (
     get_archive_years,
     get_archive_by_year,
     record_post_view,
+    get_post_like_status,
+    toggle_post_like,
     get_popular_posts,
     get_post_view_count,
     check_post_title_exists,
@@ -628,7 +630,7 @@ async def search_articles(
     posts = await search_posts(
         db, query=q, skip=skip, limit=limit, include_scheduled=include_scheduled
     )
-    return [post_to_summary_dict(p) for p in posts]
+    return [{**post_to_summary_dict(p), "score": score} for p, score in posts]
 
 
 # ========== 评论路由 ==========
@@ -1022,6 +1024,36 @@ async def record_post_view_route(
     current_count = await get_post_view_count(db, post_id)
 
     return {"counted": counted, "view_count": current_count}
+
+
+@app.get("/api/posts/{post_id}/likes")
+async def get_post_likes_route(
+    post_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """获取文章点赞数及当前 IP 的点赞状态"""
+    post = await get_post_by_id(db, post_id)
+    if post is None or (is_post_scheduled(post) and not is_admin_request(request)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
+
+    liked, count = await get_post_like_status(db, post_id, get_client_ip(request))
+    return {"liked": liked, "count": count}
+
+
+@app.post("/api/posts/{post_id}/like")
+async def toggle_post_like_route(
+    post_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """点赞/取消点赞（同一 IP 只保留一次）"""
+    post = await get_post_by_id(db, post_id)
+    if post is None or (is_post_scheduled(post) and not is_admin_request(request)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
+
+    liked, count = await toggle_post_like(db, post_id, get_client_ip(request))
+    return {"liked": liked, "count": count}
 
 
 @app.post("/api/posts/check-title")
